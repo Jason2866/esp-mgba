@@ -11,6 +11,7 @@ This script runs before every PlatformIO build. It is a no-op when
 components/gen_bmgr_codes/ is already populated.
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -43,7 +44,22 @@ def run_bmgr(source, target, env):  # noqa: ARG001
 
     board_dir = project_dir / "components" / "esp32_s31_korvo1"
 
+    # Provide IDF_PATH so the generator can detect the IDF version and emit
+    # the correct API (in_color_format/out_color_format for IDF >= 6, 
+    # bits_per_pixel for older). Without it get_idf_version() returns (0,0,0)
+    # and the generator falls back to the old bits_per_pixel field which no
+    # longer exists in esp_lcd_rgb_panel_config_t on IDF 6.x.
+    platform = env.PioPlatform()
+    framework_dir = platform.get_package_dir("framework-espidf")
+    if not framework_dir:
+        sys.stderr.write("\n[pre_build_bmgr] ERROR: Could not locate framework-espidf package.\n")
+        env.Exit(1)
+
+    run_env = dict(os.environ)
+    run_env["IDF_PATH"] = framework_dir
+
     print("[pre_build_bmgr] Generating components/gen_bmgr_codes/ ...")
+    print("[pre_build_bmgr] IDF_PATH={}".format(framework_dir))
     result = subprocess.run(
         [
             sys.executable,
@@ -53,6 +69,7 @@ def run_bmgr(source, target, env):  # noqa: ARG001
             "--project-dir", str(project_dir),
         ],
         cwd=str(project_dir),
+        env=run_env,
     )
 
     if result.returncode != 0:
@@ -63,6 +80,16 @@ def run_bmgr(source, target, env):  # noqa: ARG001
         env.Exit(result.returncode)
 
     print("[pre_build_bmgr] Board manager code generation complete.")
+
+    # The CMake configure step ran before this script generated the components.
+    # Delete CMakeCache.txt so PlatformIO re-runs CMake on the next build and
+    # picks up the newly created gen_bmgr_codes and esp32_s31_korvo1 components.
+    cmake_cache = Path(env.subst("$BUILD_DIR")) / "CMakeCache.txt"
+    if cmake_cache.is_file():
+        cmake_cache.unlink()
+        print("[pre_build_bmgr] Deleted CMakeCache.txt — CMake will reconfigure on next build.")
+        print("[pre_build_bmgr] Please run 'pio run' once more to complete the build.")
+        env.Exit(0)  # Exit cleanly; the next run will succeed.
 
 
 env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", run_bmgr)  # noqa: F821
