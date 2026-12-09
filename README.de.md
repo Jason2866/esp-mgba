@@ -22,6 +22,7 @@ Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-
 - Batteriespeicherstand wird unterstützt, gespeichert als `/sdcard/<ROM-Dateiname>.sav`.
 - 5 Schnellspeicher-Slots werden unterstützt, gespeichert als `/sdcard/<ROM-Dateiname>.ss0` bis `.ss4`.
 - Eine optionale GBA-BIOS-Datei wird unterstützt: `/sdcard/gba_bios.bin`.
+- USB-Host-Gamepad-Unterstützung (PS5 DualSense / DualSense Edge, DualShock 4, generische USB-HID-Gamepads und kabelgebundene XInput-Controller).
 - Laufzeitoptionen: 1x/2x-Bildschirmskalierung, linearer/Nächster-Nachbar-Filter, Audio-Umschalter, Lautstärkeregelung, Schnellvorlauf, Frame-Skip, FPS-Anzeige.
 - Einstellungen werden in `/sdcard/esp-mgba.cfg` gespeichert.
 
@@ -126,6 +127,23 @@ Im Spiel werden virtuelle GBA-Tasten auf dem Bildschirm angezeigt. Die entsprech
 | `SELECT` | GBA Select-Taste |
 | `START` | GBA Start-Taste |
 | `MENU` | Spiel pausieren und Spielmenü öffnen |
+
+## USB-Controller-Unterstützung (PS5 DualSense & Gamepads)
+
+Per USB-OTG angeschlossene Gamepads werden parallel zu den virtuellen Touch-Tasten unterstützt:
+
+- **Unterstützte Controller**: Sony PS5 DualSense (`054C:0CE6`), DualSense Edge (`054C:0DF2`), DualShock 4 (`054C:05C4`, `054C:09CC`), generische USB-HID-Gamepads sowie kabelgebundene XInput-Controller.
+
+| PS5 DualSense / Controller | GBA-Funktion |
+| --- | --- |
+| `Steuerkreuz (D-Pad)` / `Linker Stick` | GBA-Steuerkreuz (`UP` / `DOWN` / `LEFT` / `RIGHT`) |
+| `Kreis` / `Dreieck` (East / North) | GBA `A` |
+| `Kreuz` / `Viereck` (South / West) | GBA `B` |
+| `L1` / `L2` | GBA `L` |
+| `R1` / `R2` | GBA `R` |
+| `Create` (Share / Select) | GBA `SELECT` |
+| `Options` (Start) | GBA `START` |
+| `PS`-Taste (Home) | Spiel pausieren und `MENU` öffnen |
 
 ## Spielmenü
 
