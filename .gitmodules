@@ -1,4 +1,4 @@
 [submodule "main/thirdparty/mgba"]
 	path = main/thirdparty/mgba
-	url = git@github.com:SmartArduino/mgba.git
+	url = git@github.com:Jason2866/mgba.git
 	branch = esp32-port
