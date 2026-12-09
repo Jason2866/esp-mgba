@@ -6,3 +6,4 @@ managed_components
 dependencies.lock
 sdkconfig.old
 .tmp
+compile_commands.json
