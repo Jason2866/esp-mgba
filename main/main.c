@@ -950,10 +950,15 @@ static void draw_gba_frame(void)
         esp_err_t ppa_ret = ppa_do_scale_rotate_mirror(s_ppa_srm, &ppa_cfg);
         if (ppa_ret == ESP_OK) {
             if (ppa_cfg.mode == PPA_TRANS_MODE_NON_BLOCKING) {
-                xSemaphoreTake(s_ppa_done_sem, portMAX_DELAY);
+                if (xSemaphoreTake(s_ppa_done_sem, pdMS_TO_TICKS(200)) == pdTRUE) {
+                    ui_unlock();
+                    return;
+                }
+                ESP_LOGW(TAG, "PPA SRM timeout, falling back to CPU scaler");
+            } else {
+                ui_unlock();
+                return;
             }
-            ui_unlock();
-            return;
         }
     }
 
@@ -2639,7 +2644,7 @@ static void emu_task(void *arg)
         s_game_running = true;
         atomic_store(&s_ui_mode, UI_MODE_GAME);
         redraw_game_screen();
-        ESP_LOGI(TAG, "GBA core running: %s", path_basename(s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path));
+        ESP_LOGW(TAG, "GBA core running: %s", path_basename(s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path));
 
         const int64_t frame_us = 1000000 / GBA_FPS;
         uint32_t frame_count = 0;
@@ -2840,6 +2845,9 @@ static void emu_task(void *arg)
             }
             core->runFrame(core);
             ++frame_count;
+            if (frame_count == 1) {
+                ESP_LOGW(TAG, "First GBA frame complete");
+            }
             ++frames_this_second;
             if (--display_countdown == 0) {
                 request_render_frame();
