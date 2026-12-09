@@ -1,14 +1,11 @@
 """
-PlatformIO pre-build script: generate components/gen_bmgr_codes/ via
-the board manager's own Python generator script.
+PlatformIO pre-build script: generate components/gen_bmgr_codes/ from the board
+YAML definitions BEFORE CMake configures the ESP-IDF project.
 
-PlatformIO drives the ESP-IDF build directly via CMake + Ninja and never
-calls idf.py. The board manager code generator is a plain Python script
-(managed_components/espressif__esp_board_manager/gen_bmgr_config_codes.py)
-that can be called directly without any IDF toolchain dependency.
-
-This script runs before every PlatformIO build. It is a no-op when
-components/gen_bmgr_codes/ is already populated.
+PlatformIO drives ESP-IDF via CMake + Ninja and does not invoke idf.py, so
+esp_board_manager's idf_ext.py hook never runs. Calling gen_bmgr_config_codes.py
+here in a `pre:` script ensures components/gen_bmgr_codes/ exists and is
+up-to-date before espidf.py runs CMake.
 """
 
 import os
@@ -18,78 +15,99 @@ from pathlib import Path
 
 Import("env")  # noqa: F821 — PlatformIO SCons builtin
 
-
-def _gen_bmgr_codes_is_populated(project_dir):
-    gen_dir = Path(project_dir) / "components" / "gen_bmgr_codes"
-    if not gen_dir.is_dir():
-        return False
-    return any(entry.is_file() for entry in gen_dir.iterdir())
+_BOARD_NAME = "esp32_s31_korvo1"
+_OLD_PATCH_SENTINEL = "esp_board_subdevice_pull"
 
 
-def run_bmgr(source, target, env):  # noqa: ARG001
+def _needs_generation(project_dir: Path, board_dir: Path, gen_dir: Path) -> bool:
+    cmake_file = gen_dir / "CMakeLists.txt"
+    metadata_file = gen_dir / "gen_board_metadata.yaml"
+    if not cmake_file.is_file() or not metadata_file.is_file():
+        return True
+
+    # Regenerate if the old workaround patched CMakeLists.txt.
+    if _OLD_PATCH_SENTINEL in cmake_file.read_text(encoding="utf-8", errors="ignore"):
+        return True
+
+    gen_mtime = metadata_file.stat().st_mtime
+    for src in board_dir.rglob("*"):
+        if src.is_file() and src.stat().st_mtime > gen_mtime:
+            return True
+
+    return False
+
+
+def _generate_bmgr_codes() -> None:
     project_dir = Path(env.subst("$PROJECT_DIR"))
+    board_dir = project_dir / "components" / _BOARD_NAME
+    gen_dir = project_dir / "components" / "gen_bmgr_codes"
 
-    if _gen_bmgr_codes_is_populated(project_dir):
-        print("[pre_build_bmgr] components/gen_bmgr_codes/ already populated — skipping.")
+    # Remove leftover workaround file if present.
+    old_pull = gen_dir / "esp_board_subdevice_pull.c"
+    if old_pull.is_file():
+        old_pull.unlink()
+        print("[pre_build_bmgr] Removed obsolete esp_board_subdevice_pull.c.")
+
+    if not _needs_generation(project_dir, board_dir, gen_dir):
         return
 
-    generator = project_dir / "managed_components" / "espressif__esp_board_manager" / "gen_bmgr_config_codes.py"
+    generator = (
+        project_dir
+        / "managed_components"
+        / "espressif__esp_board_manager"
+        / "gen_bmgr_config_codes.py"
+    )
     if not generator.is_file():
-        sys.stderr.write(
-            "\n[pre_build_bmgr] ERROR: generator script not found at {}\n"
-            "  Run 'pio run' once so PlatformIO fetches managed components first,\n"
-            "  or run 'idf.py reconfigure' to populate managed_components/.\n".format(generator)
+        print(
+            "[pre_build_bmgr] managed_components not fetched yet; "
+            "skipping pre-CMake generation."
         )
-        env.Exit(1)
+        return
 
-    board_dir = project_dir / "components" / "esp32_s31_korvo1"
-
-    # Provide IDF_PATH so the generator can detect the IDF version and emit
-    # the correct API (in_color_format/out_color_format for IDF >= 6, 
-    # bits_per_pixel for older). Without it get_idf_version() returns (0,0,0)
-    # and the generator falls back to the old bits_per_pixel field which no
-    # longer exists in esp_lcd_rgb_panel_config_t on IDF 6.x.
     platform = env.PioPlatform()
     framework_dir = platform.get_package_dir("framework-espidf")
     if not framework_dir:
-        sys.stderr.write("\n[pre_build_bmgr] ERROR: Could not locate framework-espidf package.\n")
+        sys.stderr.write(
+            "\n[pre_build_bmgr] ERROR: Could not locate framework-espidf package.\n"
+        )
         env.Exit(1)
 
     run_env = dict(os.environ)
     run_env["IDF_PATH"] = framework_dir
+    existing_pp = run_env.get("PYTHONPATH", "")
+    run_env["PYTHONPATH"] = (
+        f"{generator.parent}{os.pathsep}{existing_pp}"
+        if existing_pp
+        else str(generator.parent)
+    )
 
-    print("[pre_build_bmgr] Generating components/gen_bmgr_codes/ ...")
-    print("[pre_build_bmgr] IDF_PATH={}".format(framework_dir))
+    print(f"[pre_build_bmgr] Generating components/gen_bmgr_codes/ for {_BOARD_NAME}...")
     result = subprocess.run(
         [
             sys.executable,
             str(generator),
-            "-b", "esp32_s31_korvo1",
-            "-c", str(board_dir),
-            "--project-dir", str(project_dir),
+            "-b",
+            _BOARD_NAME,
+            "-c",
+            str(board_dir),
+            "--project-dir",
+            str(project_dir),
         ],
         cwd=str(project_dir),
         env=run_env,
     )
-
     if result.returncode != 0:
         sys.stderr.write(
-            "\n[pre_build_bmgr] ERROR: gen_bmgr_config_codes.py failed (exit code {}).\n"
-            "  Check the output above for details.\n".format(result.returncode)
+            f"\n[pre_build_bmgr] ERROR: gen_bmgr_config_codes.py failed (exit {result.returncode}).\n"
         )
         env.Exit(result.returncode)
 
-    print("[pre_build_bmgr] Board manager code generation complete.")
-
-    # The CMake configure step ran before this script generated the components.
-    # Delete CMakeCache.txt so PlatformIO re-runs CMake on the next build and
-    # picks up the newly created gen_bmgr_codes and esp32_s31_korvo1 components.
+    # Invalidate CMake cache so espidf.py picks up any added/removed generated files.
     cmake_cache = Path(env.subst("$BUILD_DIR")) / "CMakeCache.txt"
     if cmake_cache.is_file():
         cmake_cache.unlink()
-        print("[pre_build_bmgr] Deleted CMakeCache.txt — CMake will reconfigure on next build.")
-        print("[pre_build_bmgr] Please run 'pio run' once more to complete the build.")
-        env.Exit(0)  # Exit cleanly; the next run will succeed.
+
+    print("[pre_build_bmgr] Board manager code generation complete.")
 
 
-env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", run_bmgr)  # noqa: F821
+_generate_bmgr_codes()
