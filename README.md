@@ -1,44 +1,44 @@
 # esp-mgba
 
-这是一个为 ESP32-S31 适配的 mGBA 模拟器工程，当前配置面向 `esp32_s31_korvo1` 板级环境，使用 RGB LCD、触摸屏、SD 卡和音频 Codec 运行 GBA 游戏。
+This is an mGBA emulator project adapted for the ESP32-S31. The default configuration targets the `esp32_s31_korvo1` board environment and runs GBA games using an RGB LCD, touchscreen, SD card, and audio codec.
 
-工程把 mGBA 裁剪为 GBA core，并针对 ESP32-S31 做了 PSRAM、PPA 放大显示、音频重采样、SD 卡 ROM 读取和触摸虚拟按键等适配。
+The project trims mGBA down to the GBA core and includes ESP32-S31-specific adaptations: PSRAM, PPA-accelerated display scaling, audio resampling, SD card ROM access, and virtual touch buttons.
 
-## 运行效果
+## Screenshots
 
-| 牧场物语 | 宝可梦绿宝石 |
+| Harvest Moon | Pokémon Emerald |
 | --- | --- |
-| ![牧场物语](image/image0.jpg) | ![宝可梦绿宝石](image/image1.jpg) |
+| ![Harvest Moon](image/image0.jpg) | ![Pokémon Emerald](image/image1.jpg) |
 
-| 逆转裁判 | 塞尔达缩小帽 |
+| Ace Attorney | Zelda: The Minish Cap |
 | --- | --- |
-| ![逆转裁判](image/iamge2.jpg) | ![塞尔达缩小帽](image/iamge3.jpg) |
+| ![Ace Attorney](image/iamge2.jpg) | ![Zelda: The Minish Cap](image/iamge3.jpg) |
 
-## 功能特性
+## Features
 
-- 支持 GBA ROM 运行。
-- SD 卡根目录自动扫描 `.gba` 和 `.zip` 文件。
-- `.zip` 文件会自动解压其中的 `.gba` ROM 后运行。
-- 支持电池存档，保存为 `/sdcard/<ROM 文件名>.sav`。
-- 支持 5 个即时存档槽，保存为 `/sdcard/<ROM 文件名>.ss0` 到 `.ss4`。
-- 支持可选 GBA BIOS 文件：`/sdcard/gba_bios.bin`。
-- 支持 1x/2x 画面缩放、线性/最近邻滤镜、音频开关、音量调节、快进、跳帧、FPS 显示等运行时选项。
-- 设置会保存到 `/sdcard/esp-mgba.cfg`。
+- GBA ROM playback.
+- Automatically scans the SD card root directory for `.gba` and `.zip` files.
+- `.zip` files are automatically extracted; the contained `.gba` ROM is loaded directly.
+- Battery save support, stored as `/sdcard/<ROM filename>.sav`.
+- 5 save state slots, stored as `/sdcard/<ROM filename>.ss0` through `.ss4`.
+- Optional GBA BIOS file: `/sdcard/gba_bios.bin`.
+- Runtime options: 1x/2x display scaling, linear/nearest-neighbor filter, audio toggle, volume control, fast-forward, frame skip, FPS display.
+- Settings are saved to `/sdcard/esp-mgba.cfg`.
 
-## 硬件和环境
+## Hardware and Environment
 
-默认配置：
+Default configuration:
 
-- 芯片目标：ESP32-S31
-- 板级配置：`esp32_s31_korvo1`
-- Flash：16 MB
-- PSRAM：Octal PSRAM 250 MHz
-- 外设：RGB LCD、I2C 触摸屏、SDMMC SD 卡、ES8389 音频 Codec
-- ESP-IDF：`>= 6.1.0`
+- Chip target: ESP32-S31
+- Board configuration: `esp32_s31_korvo1`
+- Flash: 16 MB
+- PSRAM: Octal PSRAM 250 MHz
+- Peripherals: RGB LCD, I2C touchscreen, SDMMC SD card, ES8389 audio codec
+- ESP-IDF: `>= 6.1.0`
 
-## 编译和烧录
+## Building and Flashing
 
-先进入 ESP-IDF 环境，然后在项目根目录执行。首次编译建议按下面顺序走一遍：
+Activate the ESP-IDF environment first, then run the following from the project root. For a first-time build, work through the steps in this order:
 
 ```sh
 idf.py set-target esp32s31
@@ -48,16 +48,16 @@ idf.py build
 idf.py flash monitor
 ```
 
-`idf.py bmgr -b esp32_s31_korvo1` 会根据 `components/esp32_s31_korvo1` 中的板级 YAML 和 `setup_device.c` 生成 Board Manager 配置代码，输出目录为 `components/gen_bmgr_codes`。
+`idf.py bmgr -b esp32_s31_korvo1` generates the Board Manager configuration code from the board YAML and `setup_device.c` in `components/esp32_s31_korvo1`. Output goes to `components/gen_bmgr_codes`.
 
-本项目已经提交了生成后的 `components/gen_bmgr_codes`，如果没有修改板级配置，通常可以直接编译：
+The repository already includes the generated `components/gen_bmgr_codes`. If you have not changed the board configuration, you can usually build directly:
 
 ```sh
 idf.py build
 idf.py flash monitor
 ```
 
-如果修改了下面这些板级文件，需要重新生成配置后再编译：
+If you modify any of the following board files, regenerate the configuration before building:
 
 ```text
 components/esp32_s31_korvo1/board_info.yaml
@@ -67,98 +67,98 @@ components/esp32_s31_korvo1/sdkconfig.defaults.board
 components/esp32_s31_korvo1/setup_device.c
 ```
 
-重新生成命令：
+Regenerate with:
 
 ```sh
 idf.py bmgr -b esp32_s31_korvo1
 idf.py build
 ```
 
-不要手动修改 `managed_components/espressif__esp_board_manager/boards/esp32_s31_korvo1`，`managed_components` 是 IDF 组件管理器下载的依赖目录，重新拉取依赖时可能被覆盖。需要上传或维护板子配置时，请修改 `components/esp32_s31_korvo1`。
+Do not manually edit `managed_components/espressif__esp_board_manager/boards/esp32_s31_korvo1`. The `managed_components` directory is managed by the IDF component manager and may be overwritten on the next pull. Always maintain board configurations in `components/esp32_s31_korvo1`.
 
-## SD 卡文件
+## SD Card Files
 
-把 ROM 放到 SD 卡根目录：
+Place ROMs in the SD card root directory:
 
 ```text
 /sdcard/game.gba
 /sdcard/game.zip
 ```
 
-可选 BIOS：
+Optional BIOS:
 
 ```text
 /sdcard/gba_bios.bin
 ```
 
-运行时会自动生成：
+Generated automatically at runtime:
 
 ```text
-/sdcard/<ROM 文件名>.sav      电池存档
-/sdcard/<ROM 文件名>.ss0      即时存档槽 S1
-/sdcard/<ROM 文件名>.ss1      即时存档槽 S2
-/sdcard/<ROM 文件名>.ss2      即时存档槽 S3
-/sdcard/<ROM 文件名>.ss3      即时存档槽 S4
-/sdcard/<ROM 文件名>.ss4      即时存档槽 S5
-/sdcard/esp-mgba.cfg          模拟器设置
+/sdcard/<ROM filename>.sav      Battery save
+/sdcard/<ROM filename>.ss0      Save state slot S1
+/sdcard/<ROM filename>.ss1      Save state slot S2
+/sdcard/<ROM filename>.ss2      Save state slot S3
+/sdcard/<ROM filename>.ss3      Save state slot S4
+/sdcard/<ROM filename>.ss4      Save state slot S5
+/sdcard/esp-mgba.cfg            Emulator settings
 ```
 
-## 使用方法
+## Usage
 
-上电后会进入 ROM 选择界面。点击 ROM 名称即可加载游戏；如果 ROM 超过 8 个，右侧会上下翻页按钮。
+After powering on, the ROM selection screen appears. Tap a ROM name to load the game. If there are more than 8 ROMs, scroll buttons appear on the right side.
 
-进入游戏后，屏幕上会显示虚拟 GBA 按键。触摸对应按钮即可操作，支持多点触控，例如方向键配合 A/B。
+Once in a game, virtual GBA buttons are displayed on screen. Tap the corresponding buttons to play. Multi-touch is supported — for example, the D-pad combined with A/B.
 
-## 游戏按键
+## Game Buttons
 
-| 屏幕按钮 | 功能 |
+| On-screen button | Function |
 | --- | --- |
-| `UP` / `DOWN` / `LEFT` / `RIGHT` | GBA 十字方向键 |
-| `A` | GBA A 键 |
-| `B` | GBA B 键 |
-| `L` | GBA L 肩键 |
-| `R` | GBA R 肩键 |
-| `SELECT` | GBA Select 键 |
-| `START` | GBA Start 键 |
-| `MENU` | 暂停游戏并打开游戏菜单 |
+| `UP` / `DOWN` / `LEFT` / `RIGHT` | GBA D-pad |
+| `A` | GBA A button |
+| `B` | GBA B button |
+| `L` | GBA left shoulder button |
+| `R` | GBA right shoulder button |
+| `SELECT` | GBA Select button |
+| `START` | GBA Start button |
+| `MENU` | Pause the game and open the game menu |
 
-## 游戏菜单
+## Game Menu
 
-点击游戏画面上的 `MENU` 会暂停模拟并打开菜单。
+Tap `MENU` on the game screen to pause emulation and open the menu.
 
-| 菜单按钮 | 功能 |
+| Menu button | Function |
 | --- | --- |
-| `RESUME` | 返回游戏 |
-| `ROMS` | 回到 ROM 选择界面 |
-| `SAVE` | 保存当前即时存档槽，并返回游戏 |
-| `LOAD` | 读取当前即时存档槽，并返回游戏 |
-| `DELETE` | 删除当前即时存档槽 |
-| `SLOT-` / `SLOT+` | 在 S1 到 S5 之间切换即时存档槽 |
-| `AUDIO` | 开关音频 |
-| `VOL-` / `VOL+` | 音量减少或增加 10% |
-| `FAST` | 开关快进 |
-| `FSKIP` | 切换跳帧等级，范围 0 到 5 |
-| `FPS` | 开关 FPS 显示 |
-| `SCALE` | 切换画面缩放倍数，支持 `1x` 和 `2x`。`1x` 会直接显示原始 240x160 画面，不做放大 |
-| `LIN` / `NN` | 切换 2x 放大滤镜。`LIN` 为 PPA 线性过滤，`NN` 为最近邻像素放大 |
-| `BIOS` | 切换 BIOS 跳过/运行模式 |
-| `ASYNC` | 切换音频同步选项 |
-| `VSYNC` | 切换视频同步选项 |
+| `RESUME` | Return to the game |
+| `ROMS` | Return to the ROM selection screen |
+| `SAVE` | Save to the current save state slot and return to the game |
+| `LOAD` | Load from the current save state slot and return to the game |
+| `DELETE` | Delete the current save state slot |
+| `SLOT-` / `SLOT+` | Switch between save state slots S1 through S5 |
+| `AUDIO` | Toggle audio on/off |
+| `VOL-` / `VOL+` | Decrease or increase volume by 10% |
+| `FAST` | Toggle fast-forward on/off |
+| `FSKIP` | Cycle frame skip level, range 0 to 5 |
+| `FPS` | Toggle FPS display on/off |
+| `SCALE` | Cycle display scale: `1x` and `2x`. `1x` shows the original 240×160 image without upscaling |
+| `LIN` / `NN` | Switch 2x upscaling filter: `LIN` = PPA linear filtering, `NN` = nearest-neighbor pixel scaling |
+| `BIOS` | Toggle BIOS skip/run mode |
+| `ASYNC` | Toggle audio sync option |
+| `VSYNC` | Toggle video sync option |
 
-即时存档区域会显示当前槽位状态，例如：
+The save state area shows the status of each slot, for example:
 
 ```text
 S1 EMPTY
 S2 USED
 ```
 
-`EMPTY` 表示该槽位还没有存档，`USED` 表示该槽位已有即时存档文件。
+`EMPTY` means the slot has no save state yet. `USED` means a save state file exists.
 
-`FSKIP` 设置的是手动跳帧下限。当前构建还会根据实际 FPS 自动临时提高有效跳帧，性能恢复后再逐步降回手动设置值。
+`FSKIP` sets the manual frame skip floor. This build also automatically raises the effective frame skip temporarily when the actual FPS drops, then gradually lowers it back to the manual value as performance recovers.
 
-## 配置文件
+## Configuration File
 
-设置保存在 `/sdcard/esp-mgba.cfg`，常用选项如下：
+Settings are stored in `/sdcard/esp-mgba.cfg`. Common options:
 
 ```ini
 audio_enabled=0
@@ -173,11 +173,11 @@ scale_linear=1
 game_scale=2
 ```
 
-`game_scale=1` 表示原始 1x 显示，不执行放大；`game_scale=2` 表示 2x 放大。`scale_linear=1` 时 2x 使用线性滤镜，`scale_linear=0` 时使用最近邻滤镜。
+`game_scale=1` is native 1x display with no upscaling; `game_scale=2` is 2x upscaling. With `scale_linear=1`, 2x upscaling uses the linear filter; with `scale_linear=0`, it uses nearest-neighbor.
 
-## 注意事项
+## Notes
 
-- ROM 选择界面只扫描 SD 卡根目录下的 `.gba` 和 `.zip` 文件。
-- `.zip` 中需要包含 `.gba` 文件。
-- 较大的 ROM 会优先尝试完整加载到 PSRAM；内存不足时会使用分页 ROM 缓存。
-- 如果没有放置 `gba_bios.bin`，模拟器仍可运行大多数游戏，但部分游戏或 BIOS 开场行为可能不同。
+- The ROM selection screen only scans the SD card root directory for `.gba` and `.zip` files.
+- `.zip` archives must contain a `.gba` file.
+- Larger ROMs are loaded fully into PSRAM when possible; a paged ROM cache is used when memory is insufficient.
+- Without `gba_bios.bin`, the emulator still runs most games, but some games or the BIOS intro behavior may differ.

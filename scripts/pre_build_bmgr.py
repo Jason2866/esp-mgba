@@ -1,82 +1,68 @@
 """
-PlatformIO pre-build script: generate components/gen_bmgr_codes/ via idf.py bmgr.
+PlatformIO pre-build script: generate components/gen_bmgr_codes/ via
+the board manager's own Python generator script.
 
-This script runs before every PlatformIO build. It checks whether
-components/gen_bmgr_codes/ exists and contains files. If not, it invokes:
+PlatformIO drives the ESP-IDF build directly via CMake + Ninja and never
+calls idf.py. The board manager code generator is a plain Python script
+(managed_components/espressif__esp_board_manager/gen_bmgr_config_codes.py)
+that can be called directly without any IDF toolchain dependency.
 
-    idf.py bmgr -b esp32_s31_korvo1
-
-which reads YAML board definitions from components/esp32_s31_korvo1/ and
-generates C source code into components/gen_bmgr_codes/.
-
-Requirements:
-- IDF_PATH must be set in the environment and point to the ESP-IDF root.
-- ESP-IDF >= 6.1.0 is required (ESP32-S31 support).
+This script runs before every PlatformIO build. It is a no-op when
+components/gen_bmgr_codes/ is already populated.
 """
 
-import os
 import subprocess
 import sys
+from pathlib import Path
 
-Import("env")  # noqa: F821  — PlatformIO injects this builtin
+Import("env")  # noqa: F821 — PlatformIO SCons builtin
 
 
 def _gen_bmgr_codes_is_populated(project_dir):
-    """Return True if components/gen_bmgr_codes/ exists and has at least one file."""
-    gen_dir = os.path.join(project_dir, "components", "gen_bmgr_codes")
-    if not os.path.isdir(gen_dir):
+    gen_dir = Path(project_dir) / "components" / "gen_bmgr_codes"
+    if not gen_dir.is_dir():
         return False
-    for entry in os.scandir(gen_dir):
-        if entry.is_file():
-            return True
-    return False
+    return any(entry.is_file() for entry in gen_dir.iterdir())
 
 
 def run_bmgr(source, target, env):  # noqa: ARG001
-    project_dir = env.subst("$PROJECT_DIR")
+    project_dir = Path(env.subst("$PROJECT_DIR"))
 
     if _gen_bmgr_codes_is_populated(project_dir):
-        print("[pre_build_bmgr] components/gen_bmgr_codes/ already populated — skipping bmgr.")
+        print("[pre_build_bmgr] components/gen_bmgr_codes/ already populated — skipping.")
         return
 
-    idf_path = os.environ.get("IDF_PATH")
-    if not idf_path:
-        print(
-            "\n[pre_build_bmgr] ERROR: IDF_PATH is not set in the environment.\n"
-            "  The board manager code generator (idf.py bmgr) requires ESP-IDF.\n"
-            "  Set IDF_PATH to your ESP-IDF root directory, e.g.:\n"
-            "    export IDF_PATH=~/esp/esp-idf\n"
-            "  Then source the IDF environment script:\n"
-            "    . $IDF_PATH/export.sh\n",
-            file=sys.stderr,
+    generator = project_dir / "managed_components" / "espressif__esp_board_manager" / "gen_bmgr_config_codes.py"
+    if not generator.is_file():
+        sys.stderr.write(
+            "\n[pre_build_bmgr] ERROR: generator script not found at {}\n"
+            "  Run 'pio run' once so PlatformIO fetches managed components first,\n"
+            "  or run 'idf.py reconfigure' to populate managed_components/.\n".format(generator)
         )
         env.Exit(1)
 
-    idf_py = os.path.join(idf_path, "tools", "idf.py")
-    if not os.path.isfile(idf_py):
-        print(
-            f"\n[pre_build_bmgr] ERROR: idf.py not found at {idf_py}\n"
-            f"  IDF_PATH is set to: {idf_path}\n"
-            "  Verify that IDF_PATH points to a valid ESP-IDF installation.\n",
-            file=sys.stderr,
-        )
-        env.Exit(1)
+    board_dir = project_dir / "components" / "esp32_s31_korvo1"
 
-    print("[pre_build_bmgr] Generating components/gen_bmgr_codes/ via idf.py bmgr ...")
+    print("[pre_build_bmgr] Generating components/gen_bmgr_codes/ ...")
     result = subprocess.run(
-        [sys.executable, idf_py, "bmgr", "-b", "esp32_s31_korvo1"],
-        cwd=project_dir,
-        env=os.environ,
+        [
+            sys.executable,
+            str(generator),
+            "-b", "esp32_s31_korvo1",
+            "-c", str(board_dir),
+            "--project-dir", str(project_dir),
+        ],
+        cwd=str(project_dir),
     )
+
     if result.returncode != 0:
-        print(
-            f"\n[pre_build_bmgr] ERROR: idf.py bmgr exited with code {result.returncode}.\n"
-            "  Check the output above for details.\n",
-            file=sys.stderr,
+        sys.stderr.write(
+            "\n[pre_build_bmgr] ERROR: gen_bmgr_config_codes.py failed (exit code {}).\n"
+            "  Check the output above for details.\n".format(result.returncode)
         )
         env.Exit(result.returncode)
 
-    print("[pre_build_bmgr] bmgr generation complete.")
+    print("[pre_build_bmgr] Board manager code generation complete.")
 
 
 env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", run_bmgr)  # noqa: F821

@@ -1,0 +1,183 @@
+# esp-mgba
+
+Dies ist ein auf den ESP32-S31 angepasstes mGBA-Emulator-Projekt. Die Standardkonfiguration zielt auf die `esp32_s31_korvo1`-Boardumgebung ab und führt GBA-Spiele mit RGB-LCD, Touchscreen, SD-Karte und Audio-Codec aus.
+
+Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-S31: PSRAM, PPA-Skalierung für die Anzeige, Audio-Resampling, SD-Karten-ROM-Zugriff und virtuelle Touch-Tasten.
+
+## Laufende Spiele
+
+| Harvest Moon | Pokémon Rubin |
+| --- | --- |
+| ![Harvest Moon](image/image0.jpg) | ![Pokémon Rubin](image/image1.jpg) |
+
+| Ace Attorney | Zelda: The Minish Cap |
+| --- | --- |
+| ![Ace Attorney](image/iamge2.jpg) | ![Zelda: The Minish Cap](image/iamge3.jpg) |
+
+## Funktionen
+
+- GBA-ROMs werden unterstützt.
+- Das Stammverzeichnis der SD-Karte wird automatisch nach `.gba`- und `.zip`-Dateien durchsucht.
+- `.zip`-Dateien werden automatisch entpackt; die enthaltene `.gba`-ROM wird direkt gestartet.
+- Batteriespeicherstand wird unterstützt, gespeichert als `/sdcard/<ROM-Dateiname>.sav`.
+- 5 Schnellspeicher-Slots werden unterstützt, gespeichert als `/sdcard/<ROM-Dateiname>.ss0` bis `.ss4`.
+- Eine optionale GBA-BIOS-Datei wird unterstützt: `/sdcard/gba_bios.bin`.
+- Laufzeitoptionen: 1x/2x-Bildschirmskalierung, linearer/Nächster-Nachbar-Filter, Audio-Umschalter, Lautstärkeregelung, Schnellvorlauf, Frame-Skip, FPS-Anzeige.
+- Einstellungen werden in `/sdcard/esp-mgba.cfg` gespeichert.
+
+## Hardware und Umgebung
+
+Standardkonfiguration:
+
+- Chip-Ziel: ESP32-S31
+- Board-Konfiguration: `esp32_s31_korvo1`
+- Flash: 16 MB
+- PSRAM: Octal PSRAM 250 MHz
+- Peripherie: RGB-LCD, I2C-Touchscreen, SDMMC-SD-Karte, ES8389-Audio-Codec
+- ESP-IDF: `>= 6.1.0`
+
+## Kompilieren und Flashen
+
+Zuerst die ESP-IDF-Umgebung aktivieren, dann im Projektstammverzeichnis ausführen. Beim ersten Build empfiehlt sich folgende Reihenfolge:
+
+```sh
+idf.py set-target esp32s31
+idf.py reconfigure
+idf.py bmgr -b esp32_s31_korvo1
+idf.py build
+idf.py flash monitor
+```
+
+`idf.py bmgr -b esp32_s31_korvo1` generiert den Board-Manager-Konfigurationscode aus dem Board-YAML und `setup_device.c` in `components/esp32_s31_korvo1`. Die Ausgabe landet in `components/gen_bmgr_codes`.
+
+Das Projekt enthält bereits das generierte `components/gen_bmgr_codes`. Ohne Änderungen an der Board-Konfiguration reicht in der Regel ein direkter Build:
+
+```sh
+idf.py build
+idf.py flash monitor
+```
+
+Nach Änderungen an folgenden Board-Dateien muss die Konfiguration neu generiert werden:
+
+```text
+components/esp32_s31_korvo1/board_info.yaml
+components/esp32_s31_korvo1/board_peripherals.yaml
+components/esp32_s31_korvo1/board_devices.yaml
+components/esp32_s31_korvo1/sdkconfig.defaults.board
+components/esp32_s31_korvo1/setup_device.c
+```
+
+Neu generieren mit:
+
+```sh
+idf.py bmgr -b esp32_s31_korvo1
+idf.py build
+```
+
+`managed_components/espressif__esp_board_manager/boards/esp32_s31_korvo1` nicht manuell bearbeiten – `managed_components` ist das vom IDF-Komponentenmanager verwaltete Abhängigkeitsverzeichnis und kann beim nächsten Pull überschrieben werden. Board-Konfigurationen immer in `components/esp32_s31_korvo1` pflegen.
+
+## SD-Karten-Dateien
+
+ROMs ins Stammverzeichnis der SD-Karte legen:
+
+```text
+/sdcard/game.gba
+/sdcard/game.zip
+```
+
+Optionales BIOS:
+
+```text
+/sdcard/gba_bios.bin
+```
+
+Zur Laufzeit automatisch erstellt:
+
+```text
+/sdcard/<ROM-Dateiname>.sav      Batteriespeicherstand
+/sdcard/<ROM-Dateiname>.ss0      Schnellspeicher-Slot S1
+/sdcard/<ROM-Dateiname>.ss1      Schnellspeicher-Slot S2
+/sdcard/<ROM-Dateiname>.ss2      Schnellspeicher-Slot S3
+/sdcard/<ROM-Dateiname>.ss3      Schnellspeicher-Slot S4
+/sdcard/<ROM-Dateiname>.ss4      Schnellspeicher-Slot S5
+/sdcard/esp-mgba.cfg             Emulator-Einstellungen
+```
+
+## Verwendung
+
+Nach dem Einschalten erscheint die ROM-Auswahlseite. Auf einen ROM-Namen tippen, um das Spiel zu laden. Bei mehr als 8 ROMs erscheinen rechts Blätter-Schaltflächen.
+
+Im Spiel werden virtuelle GBA-Tasten auf dem Bildschirm angezeigt. Die entsprechenden Schaltflächen antippen, um zu spielen. Mehrfach-Touch wird unterstützt – z. B. Steuerkreuz kombiniert mit A/B.
+
+## Spieltasten
+
+| Bildschirmtaste | Funktion |
+| --- | --- |
+| `UP` / `DOWN` / `LEFT` / `RIGHT` | GBA-Steuerkreuz |
+| `A` | GBA A-Taste |
+| `B` | GBA B-Taste |
+| `L` | GBA linke Schultertaste |
+| `R` | GBA rechte Schultertaste |
+| `SELECT` | GBA Select-Taste |
+| `START` | GBA Start-Taste |
+| `MENU` | Spiel pausieren und Spielmenü öffnen |
+
+## Spielmenü
+
+Auf `MENU` im Spielbereich tippen, um die Emulation zu pausieren und das Menü zu öffnen.
+
+| Menü-Schaltfläche | Funktion |
+| --- | --- |
+| `RESUME` | Zurück zum Spiel |
+| `ROMS` | Zurück zur ROM-Auswahl |
+| `SAVE` | Aktuellen Schnellspeicher-Slot speichern und zurück zum Spiel |
+| `LOAD` | Aktuellen Schnellspeicher-Slot laden und zurück zum Spiel |
+| `DELETE` | Aktuellen Schnellspeicher-Slot löschen |
+| `SLOT-` / `SLOT+` | Zwischen Schnellspeicher-Slots S1 bis S5 wechseln |
+| `AUDIO` | Audio ein-/ausschalten |
+| `VOL-` / `VOL+` | Lautstärke um 10 % verringern oder erhöhen |
+| `FAST` | Schnellvorlauf ein-/ausschalten |
+| `FSKIP` | Frame-Skip-Stufe umschalten, Bereich 0 bis 5 |
+| `FPS` | FPS-Anzeige ein-/ausschalten |
+| `SCALE` | Bildschirmskalierung umschalten: `1x` und `2x`. `1x` zeigt das originale 240×160-Bild ohne Vergrößerung |
+| `LIN` / `NN` | 2x-Skalierungsfilter umschalten: `LIN` = PPA-linearer Filter, `NN` = Nächster-Nachbar-Pixel-Vergrößerung |
+| `BIOS` | BIOS-Überspringen/Ausführen-Modus umschalten |
+| `ASYNC` | Audio-Synchronisierungsoption umschalten |
+| `VSYNC` | Video-Synchronisierungsoption umschalten |
+
+Der Schnellspeicherbereich zeigt den Status des aktuellen Slots, z. B.:
+
+```text
+S1 EMPTY
+S2 USED
+```
+
+`EMPTY` bedeutet, dass der Slot noch keinen Speicherstand enthält. `USED` bedeutet, dass eine Schnellspeicherdatei vorhanden ist.
+
+`FSKIP` legt die manuelle Frame-Skip-Untergrenze fest. Dieser Build erhöht den effektiven Frame-Skip außerdem automatisch vorübergehend, wenn die tatsächliche FPS-Rate abfällt, und senkt ihn schrittweise wieder auf den manuellen Wert, sobald sich die Leistung erholt.
+
+## Konfigurationsdatei
+
+Die Einstellungen werden in `/sdcard/esp-mgba.cfg` gespeichert. Gängige Optionen:
+
+```ini
+audio_enabled=0
+fast_forward=0
+audio_volume=80
+frameskip=1
+skip_bios=1
+audio_sync=0
+video_sync=0
+show_fps=0
+scale_linear=1
+game_scale=2
+```
+
+`game_scale=1` steht für die originale 1x-Darstellung ohne Vergrößerung; `game_scale=2` steht für 2x-Vergrößerung. Bei `scale_linear=1` verwendet die 2x-Vergrößerung den linearen Filter, bei `scale_linear=0` den Nächster-Nachbar-Filter.
+
+## Hinweise
+
+- Die ROM-Auswahlseite durchsucht nur das Stammverzeichnis der SD-Karte nach `.gba`- und `.zip`-Dateien.
+- `.zip`-Archive müssen eine `.gba`-Datei enthalten.
+- Größere ROMs werden zunächst vollständig in den PSRAM geladen; bei Speichermangel wird ein seitenbasierter ROM-Cache verwendet.
+- Ohne `gba_bios.bin` läuft der Emulator bei den meisten Spielen trotzdem, aber einzelne Spiele oder das BIOS-Intro-Verhalten können abweichen.
