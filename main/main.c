@@ -954,7 +954,8 @@ static void draw_gba_frame(void)
                     ui_unlock();
                     return;
                 }
-                ESP_LOGW(TAG, "PPA SRM timeout, falling back to CPU scaler");
+                ESP_LOGW(TAG, "PPA SRM timeout, disabling PPA and using CPU scaler");
+                s_ppa_srm = NULL;
             } else {
                 ui_unlock();
                 return;
@@ -2845,9 +2846,6 @@ static void emu_task(void *arg)
             }
             core->runFrame(core);
             ++frame_count;
-            if (frame_count == 1) {
-                ESP_LOGW(TAG, "First GBA frame complete");
-            }
             ++frames_this_second;
             if (--display_countdown == 0) {
                 request_render_frame();
