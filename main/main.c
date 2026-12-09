@@ -999,7 +999,11 @@ static void redraw_game_screen(void)
     clear_screen(RGB565(8, 12, 16));
     flush_lcd_fb();
     ui_unlock();
-    draw_gba_frame();
+    if (s_render_task_handle) {
+        xTaskNotifyGive(s_render_task_handle);
+    } else {
+        draw_gba_frame();
+    }
     draw_buttons();
 }
 
@@ -1016,9 +1020,33 @@ static void request_render_frame(void)
     }
 }
 
+static void init_ppa_srm(void)
+{
+    if (s_ppa_srm) {
+        return;
+    }
+    ppa_client_config_t ppa_cfg = {
+        .oper_type = PPA_OPERATION_SRM,
+        .max_pending_trans_num = 1,
+    };
+    esp_err_t ppa_ret = ppa_register_client(&ppa_cfg, &s_ppa_srm);
+    if (ppa_ret != ESP_OK) {
+        ESP_LOGW(TAG, "PPA SRM unavailable, CPU scaler will be used: %s", esp_err_to_name(ppa_ret));
+        s_ppa_srm = NULL;
+    } else {
+        ppa_event_callbacks_t cbs = { .on_trans_done = ppa_trans_done_cb };
+        esp_err_t cb_ret = ppa_client_register_event_callbacks(s_ppa_srm, &cbs);
+        if (cb_ret != ESP_OK) {
+            ESP_LOGW(TAG, "PPA callback register failed: %s", esp_err_to_name(cb_ret));
+        }
+    }
+}
+
 static void render_task(void *arg)
 {
     (void)arg;
+
+    init_ppa_srm();
 
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -1662,6 +1690,15 @@ static void mem_monitor_task(void *arg)
 
 static esp_err_t init_board_display_touch(void)
 {
+    // Power-cycle the SD card rail while SDMMC pins (GPIO20..25) are still Hi-Z
+    // so the card cannot be back-powered through pull-ups and resets cleanly.
+    gpio_reset_pin(SD_POWER_GPIO);
+    gpio_set_direction(SD_POWER_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(SD_POWER_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(150));
+    gpio_set_level(SD_POWER_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(150));
+
     ESP_LOGI(TAG, "Initializing esp_board_manager for esp32_s31_korvo1");
     ESP_RETURN_ON_ERROR(esp_board_manager_init(), TAG, "board manager init");
 
@@ -1676,22 +1713,6 @@ static esp_err_t init_board_display_touch(void)
     ESP_RETURN_ON_ERROR(esp_lcd_rgb_panel_get_frame_buffer(lcd->panel_handle, 1, (void **)&s_lcd_fb),
                         TAG, "get RGB LCD framebuffer");
     ESP_RETURN_ON_FALSE(s_lcd_fb, ESP_ERR_INVALID_STATE, TAG, "RGB LCD framebuffer is NULL");
-
-    ppa_client_config_t ppa_cfg = {
-        .oper_type = PPA_OPERATION_SRM,
-        .max_pending_trans_num = 1,
-    };
-    esp_err_t ppa_ret = ppa_register_client(&ppa_cfg, &s_ppa_srm);
-    if (ppa_ret != ESP_OK) {
-        ESP_LOGW(TAG, "PPA SRM unavailable, CPU scaler will be used: %s", esp_err_to_name(ppa_ret));
-        s_ppa_srm = NULL;
-    } else {
-        ppa_event_callbacks_t cbs = { .on_trans_done = ppa_trans_done_cb };
-        esp_err_t cb_ret = ppa_client_register_event_callbacks(s_ppa_srm, &cbs);
-        if (cb_ret != ESP_OK) {
-            ESP_LOGW(TAG, "PPA callback register failed: %s", esp_err_to_name(cb_ret));
-        }
-    }
 
     if (esp_board_manager_check_name("lcd_touch")) {
         dev_lcd_touch_handles_t *touch = NULL;
@@ -1730,13 +1751,35 @@ static esp_err_t mount_sdcard(void)
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    gpio_set_level(SD_POWER_GPIO, 0);
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    esp_err_t ret = esp_board_manager_init_device_by_name(ESP_BOARD_DEVICE_NAME_FS_SDCARD);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to mount SD card at /sdcard: %s", esp_err_to_name(ret));
+    void *fs_handle = NULL;
+    if (esp_board_manager_get_device_handle(ESP_BOARD_DEVICE_NAME_FS_SDCARD, &fs_handle) == ESP_OK && fs_handle) {
+        return ESP_OK;
     }
+
+    esp_err_t ret = ESP_FAIL;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        // Release SDMMC pins to Hi-Z before power-cycling so pull-ups don't
+        // back-power the card while SD_POWER_GPIO is off.
+        static const gpio_num_t sd_pins[] = {
+            GPIO_NUM_20, GPIO_NUM_21, GPIO_NUM_22,
+            GPIO_NUM_23, GPIO_NUM_24, GPIO_NUM_25,
+        };
+        for (size_t i = 0; i < sizeof(sd_pins) / sizeof(sd_pins[0]); ++i) {
+            gpio_reset_pin(sd_pins[i]);
+        }
+        gpio_set_level(SD_POWER_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        gpio_set_level(SD_POWER_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(150));
+
+        ret = esp_board_manager_init_device_by_name(ESP_BOARD_DEVICE_NAME_FS_SDCARD);
+        if (ret == ESP_OK) {
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "SD card mount attempt %d failed (%s)", attempt + 1, esp_err_to_name(ret));
+    }
+
+    ESP_LOGE(TAG, "Failed to mount SD card at /sdcard: %s", esp_err_to_name(ret));
     return ret;
 }
 
