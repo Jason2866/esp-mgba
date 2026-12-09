@@ -38,26 +38,30 @@ Default configuration:
 
 ## Building and Flashing
 
-Activate the ESP-IDF environment first, then run the following from the project root. For a first-time build, work through the steps in this order:
+This project builds with [pioarduino](https://github.com/pioarduino/platform-espressif32). No manual ESP-IDF installation is required.
+
+First, initialize the mGBA submodule:
 
 ```sh
-idf.py set-target esp32s31
-idf.py reconfigure
-idf.py bmgr -b esp32_s31_korvo1
-idf.py build
-idf.py flash monitor
+git submodule update --init --recursive
 ```
 
-`idf.py bmgr -b esp32_s31_korvo1` generates the Board Manager configuration code from the board YAML and `setup_device.c` in `components/esp32_s31_korvo1`. Output goes to `components/gen_bmgr_codes`.
-
-The repository already includes the generated `components/gen_bmgr_codes`. If you have not changed the board configuration, you can usually build directly:
+Then build and flash with PIO:
 
 ```sh
-idf.py build
-idf.py flash monitor
+pio run                        # build only
+pio run -t upload              # build and flash
+pio run -t upload -t monitor   # build, flash, and open serial monitor
 ```
 
-If you modify any of the following board files, regenerate the configuration before building:
+On the first build, `scripts/pre_build_bmgr.py` automatically generates `components/gen_bmgr_codes/` from the board YAML files in `components/esp32_s31_korvo1/`, then clears the CMake cache and asks you to run once more so CMake reconfigures with the new components:
+
+```sh
+pio run   # first run: generates gen_bmgr_codes/, clears CMake cache
+pio run   # second run: full build
+```
+
+If you modify any of the following board files, delete `components/gen_bmgr_codes/` and rebuild:
 
 ```text
 components/esp32_s31_korvo1/board_info.yaml
@@ -67,14 +71,15 @@ components/esp32_s31_korvo1/sdkconfig.defaults.board
 components/esp32_s31_korvo1/setup_device.c
 ```
 
-Regenerate with:
+Regenerate:
 
 ```sh
-idf.py bmgr -b esp32_s31_korvo1
-idf.py build
+rm -rf components/gen_bmgr_codes
+pio run
+pio run
 ```
 
-Do not manually edit `managed_components/espressif__esp_board_manager/boards/esp32_s31_korvo1`. The `managed_components` directory is managed by the IDF component manager and may be overwritten on the next pull. Always maintain board configurations in `components/esp32_s31_korvo1`.
+Do not manually edit `managed_components/espressif__esp_board_manager/boards/esp32_s31_korvo1`. The `managed_components` directory is managed by the component manager and may be overwritten. Always maintain board configurations in `components/esp32_s31_korvo1`.
 
 ## SD Card Files
 
