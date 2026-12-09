@@ -15,6 +15,5 @@ dependencies:
   #   # All dependencies of `main` are public by default.
   #   public: true
   espressif/esp_board_manager: ^0.5.11
-  espressif/esp_lcd_touch: ^1.2.1
   espressif/esp_codec_dev: ~1.5
   espressif/led_strip: '*'
