@@ -2699,7 +2699,8 @@ static void emu_task(void *arg)
         uint32_t display_interval = ((uint32_t)effective_frameskip + 1) * DISPLAY_FRAME_DIV;
         uint32_t display_countdown = display_interval;
         int64_t fps_time = esp_timer_get_time();
-        int64_t next_frame = esp_timer_get_time();
+        int64_t next_frame = fps_time;
+        int64_t last_idle_yield = fps_time;
         bool return_to_rom_menu = false;
         mColor *last_video_buffer = NULL;
         uint32_t last_emu_keys = UINT32_MAX;
@@ -2934,11 +2935,16 @@ static void emu_task(void *arg)
                 fps_time = now;
             }
 
+            bool yielded_to_idle = false;
             if (!atomic_load(&s_fast_forward)) {
                 next_frame += frame_us;
                 int64_t delay_us = next_frame - now;
                 if (delay_us > 0) {
-                    vTaskDelay(pdMS_TO_TICKS((delay_us + 999) / 1000));
+                    TickType_t delay_ticks = pdMS_TO_TICKS((delay_us + 999) / 1000);
+                    if (delay_ticks > 0) {
+                        vTaskDelay(delay_ticks);
+                        yielded_to_idle = true;
+                    }
                 } else {
                     next_frame = esp_timer_get_time();
                     if ((frame_count & 0x0f) == 0) {
@@ -2948,6 +2954,15 @@ static void emu_task(void *arg)
             } else {
                 next_frame = esp_timer_get_time();
                 taskYIELD();
+            }
+
+            if (yielded_to_idle) {
+                last_idle_yield = esp_timer_get_time();
+            } else if (now - last_idle_yield >= 500000) {
+                // Ensure IDLE0 runs periodically at 100 Hz tick rate to feed the task WDT.
+                vTaskDelay(1);
+                last_idle_yield = esp_timer_get_time();
+                next_frame = last_idle_yield;
             }
         }
 
