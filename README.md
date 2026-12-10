@@ -22,6 +22,7 @@ The project trims mGBA down to the GBA core and includes ESP32-S31-specific adap
 - Battery save support, stored as `/sdcard/<ROM filename>.sav`.
 - 5 save state slots, stored as `/sdcard/<ROM filename>.ss0` through `.ss4`.
 - Optional GBA BIOS file: `/sdcard/gba_bios.bin`.
+- USB Host gamepad support (PS5 DualSense / DualSense Edge, DualShock 4, generic USB HID gamepads, and wired XInput controllers).
 - Runtime options: 1x/2x display scaling, linear/nearest-neighbor filter, audio toggle, volume control, fast-forward, frame skip, FPS display.
 - Settings are saved to `/sdcard/esp-mgba.cfg`.
 
@@ -126,6 +127,23 @@ Once in a game, virtual GBA buttons are displayed on screen. Tap the correspondi
 | `SELECT` | GBA Select button |
 | `START` | GBA Start button |
 | `MENU` | Pause the game and open the game menu |
+
+## USB Controller Support (PS5 DualSense & Gamepads)
+
+USB gamepads connected via USB OTG are supported alongside the on-screen touch controls:
+
+- **Supported controllers**: Sony PS5 DualSense (`054C:0CE6`), DualSense Edge (`054C:0DF2`), DualShock 4 (`054C:05C4`, `054C:09CC`), generic USB HID gamepads, and wired XInput controllers.
+
+| PS5 DualSense / Controller | GBA Function |
+| --- | --- |
+| `D-Pad` / `Left Stick` | GBA D-pad (`UP` / `DOWN` / `LEFT` / `RIGHT`) |
+| `Circle` / `Triangle` (East / North) | GBA `A` |
+| `Cross` / `Square` (South / West) | GBA `B` |
+| `L1` / `L2` | GBA `L` |
+| `R1` / `R2` | GBA `R` |
+| `Create` (Share / Select) | GBA `SELECT` |
+| `Options` (Start) | GBA `START` |
+| `PS` button (Home) | Pause and open `MENU` |
 
 ## Game Menu
 

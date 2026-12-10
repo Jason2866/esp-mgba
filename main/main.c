@@ -42,6 +42,7 @@
 #include <mgba/internal/gba/input.h>
 
 #include "rom_cache.h"
+#include "usb_gamepad.h"
 
 #include "miniz.h"
 
@@ -203,6 +204,7 @@ static const menu_button_t s_menu_buttons[] = {
 
 static _Atomic uint32_t s_keys;
 static _Atomic ui_mode_t s_ui_mode;
+static _Atomic bool s_rom_menu_ready;
 static _Atomic bool s_fast_forward;
 static _Atomic bool s_audio_enabled;
 static _Atomic bool s_audio_paused;
@@ -2401,6 +2403,27 @@ static void init_touch_interrupt(void)
     }
 }
 
+static uint32_t map_usb_pad_to_gba_keys(uint32_t pad, bool *menu_pressed)
+{
+    uint32_t keys = 0;
+    if (pad & USB_PAD_UP)     keys |= KEY_MASK(GBA_KEY_UP);
+    if (pad & USB_PAD_DOWN)   keys |= KEY_MASK(GBA_KEY_DOWN);
+    if (pad & USB_PAD_LEFT)   keys |= KEY_MASK(GBA_KEY_LEFT);
+    if (pad & USB_PAD_RIGHT)  keys |= KEY_MASK(GBA_KEY_RIGHT);
+    if (pad & USB_PAD_EAST)   keys |= KEY_MASK(GBA_KEY_A);      // DualSense Circle -> A
+    if (pad & USB_PAD_SOUTH)  keys |= KEY_MASK(GBA_KEY_B);      // DualSense Cross -> B
+    if (pad & USB_PAD_WEST)   keys |= KEY_MASK(GBA_KEY_B);      // DualSense Square -> B
+    if (pad & USB_PAD_NORTH)  keys |= KEY_MASK(GBA_KEY_A);      // DualSense Triangle -> A
+    if (pad & (USB_PAD_L1 | USB_PAD_L2)) keys |= KEY_MASK(GBA_KEY_L);
+    if (pad & (USB_PAD_R1 | USB_PAD_R2)) keys |= KEY_MASK(GBA_KEY_R);
+    if (pad & USB_PAD_SELECT) keys |= KEY_MASK(GBA_KEY_SELECT);
+    if (pad & USB_PAD_START)  keys |= KEY_MASK(GBA_KEY_START);
+    if (menu_pressed && (pad & USB_PAD_HOME)) {
+        *menu_pressed = true;
+    }
+    return keys;
+}
+
 static void touch_task(void *arg)
 {
     (void)arg;
@@ -2468,7 +2491,9 @@ static void touch_task(void *arg)
                         }
                     }
                 } else {
-                    if (!ui_touch_latched) {
+                    if (!atomic_load(&s_rom_menu_ready)) {
+                        ui_touch_latched = true;
+                    } else if (!ui_touch_latched) {
                         for (uint8_t point = 0; point < point_num && selected_rom == 0xff; ++point) {
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 96, 58, 58)) {
@@ -2508,6 +2533,11 @@ static void touch_task(void *arg)
         }
 
         if (ui_mode == UI_MODE_GAME) {
+            bool usb_menu_pressed = false;
+            map_usb_pad_to_gba_keys(usb_gamepad_get_buttons(), &usb_menu_pressed);
+            if (usb_menu_pressed) {
+                menu_pressed = true;
+            }
             atomic_store(&s_keys, keys);
             if (keys != last_keys) {
                 draw_changed_buttons(last_keys, keys);
@@ -2581,6 +2611,7 @@ static void emu_task(void *arg)
     }
 
     while (true) {
+        atomic_store(&s_rom_menu_ready, false);
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
         s_game_running = false;
@@ -2588,15 +2619,20 @@ static void emu_task(void *arg)
         emu_cmd_t stale_cmd;
         while (xQueueReceive(s_emu_cmd_queue, &stale_cmd, 0) == pdTRUE) {
         }
+        xQueueReset(s_rom_queue);
         update_status_detail("STARTING", "SCANNING ROMS", ROM_DIR);
         size_t rom_count = scan_roms();
         draw_rom_menu(rom_count);
+        xQueueReset(s_rom_queue);
+        atomic_store(&s_rom_menu_ready, true);
 
         char rom_path[ROM_PATH_MAX];
         if (xQueueReceive(s_rom_queue, rom_path, portMAX_DELAY) != pdTRUE) {
+            atomic_store(&s_rom_menu_ready, false);
             update_status("ROM selection failed");
             continue;
         }
+        atomic_store(&s_rom_menu_ready, false);
 
         clear_screen(RGB565(8, 12, 16));
         ESP_LOGI(TAG, "Loading ROM: %s", path_basename(rom_path));
@@ -2883,7 +2919,7 @@ static void emu_task(void *arg)
                 core->setVideoBuffer(core, s_active_framebuffer, GBA_WIDTH);
                 last_video_buffer = s_active_framebuffer;
             }
-            uint32_t keys = atomic_load(&s_keys);
+            uint32_t keys = atomic_load(&s_keys) | map_usb_pad_to_gba_keys(usb_gamepad_get_buttons(), NULL);
             if (keys != last_emu_keys) {
                 core->setKeys(core, keys);
                 last_emu_keys = keys;
@@ -2967,6 +3003,7 @@ static void emu_task(void *arg)
         }
 
         s_game_running = false;
+        atomic_store(&s_rom_menu_ready, false);
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
         atomic_store(&s_rom_list_offset, 0);
@@ -3100,5 +3137,9 @@ void app_main(void)
                                 NULL, EMU_TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "Failed to create mGBA task");
         return;
+    }
+
+    if (!usb_gamepad_init()) {
+        ESP_LOGW(TAG, "USB gamepad host init failed; touch controls remain active");
     }
 }
