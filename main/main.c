@@ -48,9 +48,9 @@
 
 #define GBA_WIDTH          240
 #define GBA_HEIGHT         160
-#define DEFAULT_GBA_SCALE  2
+#define DEFAULT_GBA_SCALE  3
 #define MIN_GBA_SCALE      1
-#define MAX_GBA_SCALE      2
+#define MAX_GBA_SCALE      3
 #define GBA_FPS            60
 #define DEFAULT_FRAMESKIP  1
 #define MAX_FRAMESKIP      5
@@ -691,7 +691,11 @@ static void draw_menu_button(const menu_button_t *btn)
         fill = show ? RGB565(70, 118, 62) : RGB565(82, 92, 74);
     } else if (btn->cmd == EMU_CMD_CYCLE_SCALE) {
         uint8_t scale = atomic_load(&s_game_scale);
-        snprintf(state_label, sizeof(state_label), "SCALE %ux", (unsigned)scale);
+        if (scale >= MAX_GBA_SCALE) {
+            snprintf(state_label, sizeof(state_label), "SCALE FULL");
+        } else {
+            snprintf(state_label, sizeof(state_label), "SCALE %ux", (unsigned)scale);
+        }
         label = state_label;
         fill = scale == 1 ? RGB565(92, 86, 118) : RGB565(46, 112, 126);
     } else if (btn->cmd == EMU_CMD_TOGGLE_SCALE_LINEAR) {
@@ -902,8 +906,8 @@ static void draw_gba_frame(void)
     if (scale < MIN_GBA_SCALE || scale > MAX_GBA_SCALE) {
         scale = DEFAULT_GBA_SCALE;
     }
-    const int out_w = (scale == 1) ? GBA_WIDTH : s_lcd_width;
-    const int out_h = (scale == 1) ? GBA_HEIGHT : s_lcd_height;
+    const int out_w = (scale == MAX_GBA_SCALE) ? s_lcd_width : GBA_WIDTH * scale;
+    const int out_h = (scale == MAX_GBA_SCALE) ? s_lcd_height : GBA_HEIGHT * scale;
     const int dst_x = (s_lcd_width - out_w) / 2;
     const int dst_y = (s_lcd_height - out_h) / 2;
     s_game_rect = (rect_t) { dst_x, dst_y, out_w, out_h };
@@ -987,6 +991,18 @@ static void draw_gba_frame(void)
                 dst2[dx + 0] = w0; dst2[dx + 1] = w1; dst2[dx + 2] = w2; dst2[dx + 3] = w3; dst2[dx + 4] = w4;
             }
         }
+    } else if (scale == 2 && (dst_x & 1) == 0) {
+        for (int y = 0; y < GBA_HEIGHT; ++y) {
+            const uint16_t *src = (const uint16_t *)&s_render_framebuffer[y * GBA_WIDTH];
+            uint32_t *dst0 = (uint32_t *)(s_lcd_fb + (dst_y + y * 2) * s_lcd_width + dst_x);
+            uint32_t *dst1 = (uint32_t *)(s_lcd_fb + (dst_y + y * 2 + 1) * s_lcd_width + dst_x);
+
+            for (int x = 0; x < GBA_WIDTH; ++x) {
+                uint32_t pair = (uint32_t)src[x] | ((uint32_t)src[x] << 16);
+                dst0[x] = pair;
+                dst1[x] = pair;
+            }
+        }
     } else {
         for (int y = 0; y < out_h; ++y) {
             int sy = (y * GBA_HEIGHT) / out_h;
@@ -1011,6 +1027,9 @@ static void redraw_game_screen(void)
         xTaskNotifyGive(s_render_task_handle);
     } else {
         draw_gba_frame();
+    }
+    if (atomic_load(&s_game_scale) < MAX_GBA_SCALE) {
+        draw_buttons();
     }
 }
 
@@ -2451,12 +2470,26 @@ static void touch_task(void *arg)
         bool touch_active = false;
         bool state_slot_changed = false;
 
-        if (ui_mode != UI_MODE_GAME && s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
+        const bool touch_controls_active = (ui_mode != UI_MODE_GAME) || (atomic_load(&s_game_scale) < MAX_GBA_SCALE);
+        if (touch_controls_active && s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
             esp_lcd_touch_point_data_t points[TOUCH_MAX_POINTS] = {0};
             uint8_t point_num = 0;
             if (esp_lcd_touch_get_data(s_touch_handle, points, &point_num, TOUCH_MAX_POINTS) == ESP_OK && point_num > 0) {
                 touch_active = true;
-                if (ui_mode == UI_MODE_GAME_MENU) {
+                if (ui_mode == UI_MODE_GAME) {
+                    for (uint8_t point = 0; point < point_num; ++point) {
+                        for (size_t i = 0; i < sizeof(s_buttons) / sizeof(s_buttons[0]); ++i) {
+                            const pad_button_t *btn = &s_buttons[i];
+                            if (point_in_rect(points[point].x, points[point].y, btn->x, btn->y, btn->w, btn->h)) {
+                                if (btn->key) {
+                                    keys |= btn->key;
+                                } else {
+                                    menu_pressed = true;
+                                }
+                            }
+                        }
+                    }
+                } else if (ui_mode == UI_MODE_GAME_MENU) {
                     if (!ui_touch_latched) {
                         for (uint8_t point = 0; point < point_num && menu_cmd == EMU_CMD_NONE; ++point) {
                             for (size_t i = 0; i < sizeof(s_menu_buttons) / sizeof(s_menu_buttons[0]); ++i) {
@@ -2530,8 +2563,16 @@ static void touch_task(void *arg)
             if (usb_menu_pressed) {
                 menu_pressed = true;
             }
-            atomic_store(&s_keys, 0);
-            last_keys = 0;
+            if (atomic_load(&s_game_scale) < MAX_GBA_SCALE) {
+                atomic_store(&s_keys, keys);
+                if (keys != last_keys) {
+                    draw_changed_buttons(last_keys, keys);
+                    last_keys = keys;
+                }
+            } else {
+                atomic_store(&s_keys, 0);
+                last_keys = 0;
+            }
             if (menu_pressed && last_menu_cmd == EMU_CMD_NONE) {
                 atomic_store(&s_ui_mode, UI_MODE_GAME_MENU);
                 audio_codec_set_paused(true);
