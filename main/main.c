@@ -902,8 +902,8 @@ static void draw_gba_frame(void)
     if (scale < MIN_GBA_SCALE || scale > MAX_GBA_SCALE) {
         scale = DEFAULT_GBA_SCALE;
     }
-    const int out_w = GBA_WIDTH * scale;
-    const int out_h = GBA_HEIGHT * scale;
+    const int out_w = (scale == 1) ? GBA_WIDTH : s_lcd_width;
+    const int out_h = (scale == 1) ? GBA_HEIGHT : s_lcd_height;
     const int dst_x = (s_lcd_width - out_w) / 2;
     const int dst_y = (s_lcd_height - out_h) / 2;
     s_game_rect = (rect_t) { dst_x, dst_y, out_w, out_h };
@@ -945,8 +945,8 @@ static void draw_gba_frame(void)
                 .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
             },
             .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
-            .scale_x = scale,
-            .scale_y = scale,
+            .scale_x = (float)out_w / (float)GBA_WIDTH,
+            .scale_y = (float)out_h / (float)GBA_HEIGHT,
             .mode = s_ppa_done_sem ? PPA_TRANS_MODE_NON_BLOCKING : PPA_TRANS_MODE_BLOCKING,
         };
         esp_err_t ppa_ret = ppa_do_scale_rotate_mirror(s_ppa_srm, &ppa_cfg);
@@ -965,29 +965,35 @@ static void draw_gba_frame(void)
         }
     }
 
-    if (scale == 2 && (dst_x & 1) == 0) {
+    if (out_w == 800 && out_h == 480) {
         for (int y = 0; y < GBA_HEIGHT; ++y) {
             const uint16_t *src = (const uint16_t *)&s_render_framebuffer[y * GBA_WIDTH];
-            uint32_t *dst0 = (uint32_t *)(s_lcd_fb + (dst_y + y * 2) * s_lcd_width + dst_x);
-            uint32_t *dst1 = (uint32_t *)(s_lcd_fb + (dst_y + y * 2 + 1) * s_lcd_width + dst_x);
+            uint32_t *dst0 = (uint32_t *)(s_lcd_fb + (y * 3 + 0) * 800);
+            uint32_t *dst1 = (uint32_t *)(s_lcd_fb + (y * 3 + 1) * 800);
+            uint32_t *dst2 = (uint32_t *)(s_lcd_fb + (y * 3 + 2) * 800);
 
-            for (int x = 0; x < GBA_WIDTH; ++x) {
-                uint32_t pair = (uint32_t)src[x] | ((uint32_t)src[x] << 16);
-                dst0[x] = pair;
-                dst1[x] = pair;
+            for (int gx = 0; gx < GBA_WIDTH / 3; ++gx) {
+                uint32_t p0 = src[gx * 3 + 0];
+                uint32_t p1 = src[gx * 3 + 1];
+                uint32_t p2 = src[gx * 3 + 2];
+                uint32_t w0 = p0 | (p0 << 16);
+                uint32_t w1 = p0 | (p1 << 16);
+                uint32_t w2 = p1 | (p1 << 16);
+                uint32_t w3 = p1 | (p2 << 16);
+                uint32_t w4 = p2 | (p2 << 16);
+                int dx = gx * 5;
+                dst0[dx + 0] = w0; dst0[dx + 1] = w1; dst0[dx + 2] = w2; dst0[dx + 3] = w3; dst0[dx + 4] = w4;
+                dst1[dx + 0] = w0; dst1[dx + 1] = w1; dst1[dx + 2] = w2; dst1[dx + 3] = w3; dst1[dx + 4] = w4;
+                dst2[dx + 0] = w0; dst2[dx + 1] = w1; dst2[dx + 2] = w2; dst2[dx + 3] = w3; dst2[dx + 4] = w4;
             }
         }
     } else {
-        for (int y = 0; y < GBA_HEIGHT; ++y) {
-            const uint16_t *src = (const uint16_t *)&s_render_framebuffer[y * GBA_WIDTH];
-            for (int sy = 0; sy < scale; ++sy) {
-                uint16_t *dst = s_lcd_fb + (dst_y + y * scale + sy) * s_lcd_width + dst_x;
-                for (int x = 0; x < GBA_WIDTH; ++x) {
-                    uint16_t px = src[x];
-                    for (int sx = 0; sx < scale; ++sx) {
-                        *dst++ = px;
-                    }
-                }
+        for (int y = 0; y < out_h; ++y) {
+            int sy = (y * GBA_HEIGHT) / out_h;
+            const uint16_t *src = (const uint16_t *)&s_render_framebuffer[sy * GBA_WIDTH];
+            uint16_t *dst = s_lcd_fb + (dst_y + y) * s_lcd_width + dst_x;
+            for (int x = 0; x < out_w; ++x) {
+                dst[x] = src[(x * GBA_WIDTH) / out_w];
             }
         }
     }
@@ -1006,7 +1012,6 @@ static void redraw_game_screen(void)
     } else {
         draw_gba_frame();
     }
-    draw_buttons();
 }
 
 static void request_render_frame(void)
@@ -2446,25 +2451,12 @@ static void touch_task(void *arg)
         bool touch_active = false;
         bool state_slot_changed = false;
 
-        if (s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
+        if (ui_mode != UI_MODE_GAME && s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
             esp_lcd_touch_point_data_t points[TOUCH_MAX_POINTS] = {0};
             uint8_t point_num = 0;
             if (esp_lcd_touch_get_data(s_touch_handle, points, &point_num, TOUCH_MAX_POINTS) == ESP_OK && point_num > 0) {
                 touch_active = true;
-                if (ui_mode == UI_MODE_GAME) {
-                    for (uint8_t point = 0; point < point_num; ++point) {
-                        for (size_t i = 0; i < sizeof(s_buttons) / sizeof(s_buttons[0]); ++i) {
-                            const pad_button_t *btn = &s_buttons[i];
-                            if (point_in_rect(points[point].x, points[point].y, btn->x, btn->y, btn->w, btn->h)) {
-                                if (btn->key) {
-                                    keys |= btn->key;
-                                } else {
-                                    menu_pressed = true;
-                                }
-                            }
-                        }
-                    }
-                } else if (ui_mode == UI_MODE_GAME_MENU) {
+                if (ui_mode == UI_MODE_GAME_MENU) {
                     if (!ui_touch_latched) {
                         for (uint8_t point = 0; point < point_num && menu_cmd == EMU_CMD_NONE; ++point) {
                             for (size_t i = 0; i < sizeof(s_menu_buttons) / sizeof(s_menu_buttons[0]); ++i) {
@@ -2538,11 +2530,8 @@ static void touch_task(void *arg)
             if (usb_menu_pressed) {
                 menu_pressed = true;
             }
-            atomic_store(&s_keys, keys);
-            if (keys != last_keys) {
-                draw_changed_buttons(last_keys, keys);
-                last_keys = keys;
-            }
+            atomic_store(&s_keys, 0);
+            last_keys = 0;
             if (menu_pressed && last_menu_cmd == EMU_CMD_NONE) {
                 atomic_store(&s_ui_mode, UI_MODE_GAME_MENU);
                 audio_codec_set_paused(true);
