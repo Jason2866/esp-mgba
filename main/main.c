@@ -48,7 +48,7 @@
 
 #define GBA_WIDTH          240
 #define GBA_HEIGHT         160
-#define DEFAULT_GBA_SCALE  3
+#define DEFAULT_GBA_SCALE  2
 #define MIN_GBA_SCALE      1
 #define MAX_GBA_SCALE      3
 #define GBA_FPS            60
@@ -923,7 +923,8 @@ static void draw_gba_frame(void)
         return;
     }
 
-    if (USE_PPA_GAME_SCALE && atomic_load(&s_scale_linear) && s_ppa_srm) {
+    if (USE_PPA_GAME_SCALE && atomic_load(&s_scale_linear) && s_ppa_srm &&
+            (out_w % GBA_WIDTH) == 0 && (out_h % GBA_HEIGHT) == 0) {
         // PPA driver does its own input C2M and output M2C cache sync, so the
         // explicit flushes here would just walk thousands of cache lines for
         // no benefit. CPU does not read the LCD framebuffer game area, so no
