@@ -844,8 +844,8 @@ static void draw_rom_menu(bool scanning)
     }
 
     if (count > ROM_VISIBLE_MAX) {
-        draw_page_button(686, 96, 58, 58, true, offset > 0);
-        draw_page_button(686, 390, 58, 58, false, offset + visible < count);
+        draw_page_button(686, 96, 58, 58, true, true);
+        draw_page_button(686, 390, 58, 58, false, true);
         char page[24];
         snprintf(page, sizeof(page), "%u/%u",
                  (unsigned)(offset / ROM_VISIBLE_MAX + 1),
@@ -2987,22 +2987,23 @@ static void touch_task(void *arg)
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 96, 58, 58)) {
                                 size_t offset = atomic_load(&s_rom_list_offset);
-                                if (offset > 0) {
-                                    size_t prev = offset > ROM_VISIBLE_MAX ? offset - ROM_VISIBLE_MAX : 0;
-                                    atomic_store(&s_rom_list_offset, prev);
-                                    draw_rom_menu(!atomic_load(&s_rom_scan_done));
-                                    ui_touch_latched = true;
-                                }
+                                size_t prev = offset > 0
+                                              ? offset - ROM_VISIBLE_MAX
+                                              : ((s_rom_count - 1) / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX;
+                                atomic_store(&s_rom_list_offset, prev);
+                                draw_rom_menu(!atomic_load(&s_rom_scan_done));
+                                ui_touch_latched = true;
                                 break;
                             }
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 390, 58, 58)) {
                                 size_t offset = atomic_load(&s_rom_list_offset);
-                                if (offset + ROM_VISIBLE_MAX < s_rom_count) {
-                                    atomic_store(&s_rom_list_offset, offset + ROM_VISIBLE_MAX);
-                                    draw_rom_menu(!atomic_load(&s_rom_scan_done));
-                                    ui_touch_latched = true;
-                                }
+                                size_t next = offset + ROM_VISIBLE_MAX < s_rom_count
+                                              ? offset + ROM_VISIBLE_MAX
+                                              : 0;
+                                atomic_store(&s_rom_list_offset, next);
+                                draw_rom_menu(!atomic_load(&s_rom_scan_done));
+                                ui_touch_latched = true;
                                 break;
                             }
 
