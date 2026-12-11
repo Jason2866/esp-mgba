@@ -95,13 +95,14 @@
 #define ROM_CACHE_PATH      SD_CARD_ROOT "/roms/.gba_rom_index"
 #define ROM_CACHE_TEMP_PATH SD_CARD_ROOT "/roms/.gba_rom_index.tmp"
 #define ROM_CACHE_MAGIC     0x524F4D47u
-#define ROM_CACHE_VERSION   3u
+#define ROM_CACHE_VERSION   5u
 #define AUDIO_RESAMPLE_DEST_SAMPLES 4096
 #define AUDIO_CODEC_WRITE_SAMPLES 512
 #define MEM_MONITOR_CORE   1
 #define TOUCH_MAX_POINTS   5
 #define TOUCH_POLL_MS      15
 #define TOUCH_RELEASE_POLL_MS 20
+#define TOUCH_UI_GUARD_MS 200
 #define MEM_MONITOR_STACK  (3 * 1024)
 #define MEM_MONITOR_PRIORITY 1
 #define MEM_MONITOR_INTERVAL_MS 5000
@@ -1741,19 +1742,27 @@ static void draw_rom_scan_progress(size_t count, int64_t *last_redraw_us)
     }
 }
 
-static uint64_t hash_rom_name(const char *name)
+static uint64_t hash_rom_entry(const char *name, size_t size, int64_t modified)
 {
     uint64_t hash = 1469598103934665603ULL;
     while (*name) {
         hash ^= (uint8_t)*name++;
         hash *= 1099511628211ULL;
     }
+    uint64_t values[] = { (uint64_t)size };
+    for (size_t value = 0; value < sizeof(values) / sizeof(values[0]); ++value) {
+        for (unsigned shift = 0; shift < 64; shift += 8) {
+            hash ^= (uint8_t)(values[value] >> shift);
+            hash *= 1099511628211ULL;
+        }
+    }
     return hash;
 }
 
-static void add_rom_name_fingerprint(rom_name_fingerprint_t *fingerprint, const char *name)
+static void add_rom_entry_fingerprint(rom_name_fingerprint_t *fingerprint, const char *name,
+                                      size_t size, int64_t modified)
 {
-    uint64_t hash = hash_rom_name(name);
+    uint64_t hash = hash_rom_entry(name, size, modified);
     ++fingerprint->count;
     fingerprint->names_xor ^= hash;
     fingerprint->names_sum += hash;
@@ -1782,7 +1791,7 @@ static bool rom_directory_fingerprint(rom_name_fingerprint_t *fingerprint)
                 closedir(dir);
                 return false;
             }
-            add_rom_name_fingerprint(fingerprint, entry->d_name);
+            add_rom_entry_fingerprint(fingerprint, entry->d_name, size, modified);
         }
     }
 
@@ -1800,7 +1809,8 @@ static bool rom_list_fingerprint(rom_name_fingerprint_t *fingerprint)
         return false;
     }
     for (size_t i = 0; i < count; ++i) {
-        add_rom_name_fingerprint(fingerprint, path_basename(s_roms[i].path));
+        add_rom_entry_fingerprint(fingerprint, path_basename(s_roms[i].path),
+                                  s_roms[i].size, s_roms[i].modified);
     }
     ui_unlock();
     return true;
@@ -1843,14 +1853,6 @@ static bool load_rom_cache(bool *refresh_marker)
     bool marker_changed = directory_modified <= 0 ||
                           header.directory_modified != directory_modified ||
                           header.directory_size != directory_size;
-    bool validate_file_metadata = marker_changed && directory_modified > 0;
-    if (marker_changed) {
-        rom_name_fingerprint_t names;
-        if (!rom_directory_fingerprint(&names) || names.count != header.count ||
-                names.names_xor != header.names_xor || names.names_sum != header.names_sum) {
-            goto done;
-        }
-    }
 
     reset_rom_list();
     for (uint32_t i = 0; i < header.count; ++i) {
@@ -1869,16 +1871,25 @@ static bool load_rom_cache(bool *refresh_marker)
 
         size_t size = (size_t)cached.size;
         int64_t modified = cached.modified;
-        if (validate_file_metadata &&
-                (!file_metadata(cached.path, &size, &modified) ||
-                 size != (size_t)cached.size || modified != cached.modified)) {
-            goto invalid;
-        }
 
         size_t count = 0;
         if (!append_rom(cached.path, size, modified, &count)) {
             goto invalid;
         }
+    }
+
+    // FAT directory timestamps are not sufficient to detect entry changes reliably.
+    // Compare current ROM names and sizes with the restored index before accepting it.
+    rom_name_fingerprint_t directory_entries;
+    rom_name_fingerprint_t cached_entries;
+    if (!rom_directory_fingerprint(&directory_entries) ||
+            !rom_list_fingerprint(&cached_entries) ||
+            directory_entries.count != header.count || cached_entries.count != header.count ||
+            directory_entries.names_xor != header.names_xor ||
+            directory_entries.names_sum != header.names_sum ||
+            cached_entries.names_xor != header.names_xor ||
+            cached_entries.names_sum != header.names_sum) {
+        goto invalid;
     }
 
     int64_t marker_after = 0;
@@ -2920,17 +2931,35 @@ static void touch_task(void *arg)
     size_t last_rom_index = SIZE_MAX;
     emu_cmd_t last_menu_cmd = EMU_CMD_NONE;
     bool ui_touch_latched = false;
+    ui_mode_t last_ui_mode = atomic_load(&s_ui_mode);
+    bool last_rom_menu_ready = atomic_load(&s_rom_menu_ready);
+    int64_t ui_guard_until_us = 0;
     while (true) {
         if (s_touch_irq_mode) {
             TickType_t wait_ticks = last_keys ? pdMS_TO_TICKS(TOUCH_RELEASE_POLL_MS) : portMAX_DELAY;
             ulTaskNotifyTake(pdTRUE, wait_ticks);
         }
 
+        int64_t now_us = esp_timer_get_time();
         uint32_t keys = 0;
         size_t selected_rom = SIZE_MAX;
         bool menu_pressed = false;
         emu_cmd_t menu_cmd = EMU_CMD_NONE;
         ui_mode_t ui_mode = atomic_load(&s_ui_mode);
+        bool rom_menu_ready = atomic_load(&s_rom_menu_ready);
+        // Guard against stale touches during UI transitions (e.g. returning from game menu to ROM list).
+        // We require a touch release after switching UI modes, and after the ROM menu becomes ready.
+        if (ui_mode != last_ui_mode || (ui_mode == UI_MODE_ROM_SELECT && rom_menu_ready && !last_rom_menu_ready)) {
+            ui_touch_latched = true;
+            // Give the touch controller time to settle after switching screens to avoid a bounce
+            // selecting a ROM immediately after leaving the game menu.
+            ui_guard_until_us = now_us + (int64_t)TOUCH_UI_GUARD_MS * 1000;
+            last_rom_index = SIZE_MAX;
+            last_menu_cmd = EMU_CMD_NONE;
+        }
+        last_ui_mode = ui_mode;
+        last_rom_menu_ready = rom_menu_ready;
+        bool in_ui_guard = (ui_guard_until_us != 0) && (now_us < ui_guard_until_us);
         bool touch_active = false;
         bool state_slot_changed = false;
 
@@ -2980,7 +3009,7 @@ static void touch_task(void *arg)
                         }
                     }
                 } else {
-                    if (!atomic_load(&s_rom_menu_ready)) {
+                    if (!rom_menu_ready) {
                         ui_touch_latched = true;
                     } else if (!ui_touch_latched) {
                         for (uint8_t point = 0; point < point_num && selected_rom == SIZE_MAX; ++point) {
@@ -3071,7 +3100,7 @@ static void touch_task(void *arg)
             last_rom_index = SIZE_MAX;
         }
 
-        if (!touch_active) {
+        if (!touch_active && !in_ui_guard) {
             ui_touch_latched = false;
         }
 
