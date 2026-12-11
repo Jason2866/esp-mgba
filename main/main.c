@@ -218,6 +218,8 @@ static _Atomic ui_mode_t s_ui_mode;
 static _Atomic bool s_rom_menu_ready;
 static _Atomic bool s_rom_scan_done;
 static _Atomic bool s_rom_list_initialized;
+static _Atomic bool s_rom_scan_success;
+static _Atomic bool s_rom_scan_retry;
 static _Atomic bool s_fast_forward;
 static _Atomic bool s_audio_enabled;
 static _Atomic bool s_audio_paused;
@@ -856,8 +858,13 @@ static void draw_rom_menu(bool scanning)
 
     if (count == 0) {
         fill_rect(120, 180, s_lcd_width - 240, 60, RGB565(96, 32, 32));
-        draw_text(148, 202, scanning ? "SCANNING ROMS..." : "ROM NOT FOUND",
-                  RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
+        if (!scanning && atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+            draw_text(148, 194, "SCAN FAILED", RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
+            draw_text(148, 216, "TAP TO RETRY", RGB565(255, 235, 220), 2, s_lcd_width - 296);
+        } else {
+            draw_text(148, 202, scanning ? "SCANNING ROMS..." : "ROM NOT FOUND",
+                      RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
+        }
     } else if (scanning) {
         draw_text(s_lcd_width - 80, 42, "SCAN", RGB565(230, 236, 220), 2, 60);
     }
@@ -2032,7 +2039,7 @@ static bool update_rom_cache_for_extracted_zip(const char *zip_path, const char 
     return true;
 }
 
-static void scan_roms(void)
+static bool scan_roms(void)
 {
     int64_t directory_modified = 0;
     uint64_t directory_size = 0;
@@ -2040,7 +2047,7 @@ static void scan_roms(void)
     DIR *dir = opendir(ROM_DIR);
     if (!dir) {
         ESP_LOGE(TAG, "Failed to open ROM directory: " ROM_DIR);
-        return;
+        return false;
     }
 
     int64_t last_redraw_us = 0;
@@ -2081,6 +2088,14 @@ static void scan_roms(void)
             marker_after == directory_modified && size_after == directory_size) {
         save_rom_cache(directory_modified, directory_size);
     }
+
+    if (!complete) {
+        // Treat allocation failures as a failed scan; do not keep partial results.
+        reset_rom_list();
+        return false;
+    }
+
+    return true;
 }
 
 static void run_rom_scan(void)
@@ -2096,11 +2111,16 @@ static void run_rom_scan(void)
     }
     if (!cache_loaded) {
         ESP_LOGI(TAG, "ROM index cache missing or invalid; performing full scan");
-        scan_roms();
     }
+
+    // Track scan completion separately from scan success: an empty directory is a valid result,
+    // but opendir/PSRAM allocation failures should be treated as a failed scan with a retry.
+    bool scan_ok = cache_loaded ? true : scan_roms();
+
     atomic_store(&s_rom_menu_ready, true);
     draw_rom_menu_if_visible(false);
-    atomic_store(&s_rom_list_initialized, true);
+    atomic_store(&s_rom_scan_success, scan_ok);
+    atomic_store(&s_rom_list_initialized, scan_ok);
     atomic_store(&s_rom_scan_done, true);
     atomic_store(&s_rom_menu_ready, true);
 }
@@ -3012,6 +3032,18 @@ static void touch_task(void *arg)
                     if (!rom_menu_ready) {
                         ui_touch_latched = true;
                     } else if (!ui_touch_latched) {
+                        // If the scan failed (e.g. ROM dir missing or out of PSRAM), offer a retry by tapping
+                        // the message box.
+                        if (atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+                            for (uint8_t point = 0; point < point_num; ++point) {
+                                if (point_in_rect(points[point].x, points[point].y, 120, 180, s_lcd_width - 240, 60)) {
+                                    atomic_store(&s_rom_scan_retry, true);
+                                    ui_touch_latched = true;
+                                    draw_rom_menu(true);
+                                    break;
+                                }
+                            }
+                        }
                         for (uint8_t point = 0; point < point_num && selected_rom == SIZE_MAX; ++point) {
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 96, 58, 58)) {
@@ -3139,7 +3171,7 @@ static void emu_task(void *arg)
         while (!atomic_load(&s_rom_scan_done)) {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        bool reuse_rom_list = atomic_load(&s_rom_list_initialized);
+        bool reuse_rom_list = atomic_load(&s_rom_list_initialized) && atomic_load(&s_rom_scan_success);
         atomic_store(&s_rom_menu_ready, false);
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
@@ -3153,6 +3185,8 @@ static void emu_task(void *arg)
             draw_rom_menu(false);
         } else {
             atomic_store(&s_rom_scan_done, false);
+            atomic_store(&s_rom_scan_success, false);
+            atomic_store(&s_rom_scan_retry, false);
             atomic_store(&s_rom_list_offset, 0);
             ui_lock();
             atomic_store(&s_rom_count, 0);
@@ -3165,10 +3199,33 @@ static void emu_task(void *arg)
             }
         }
         char rom_path[ROM_PATH_MAX];
-        if (xQueueReceive(s_rom_queue, rom_path, portMAX_DELAY) != pdTRUE) {
-            atomic_store(&s_rom_menu_ready, false);
-            update_status("ROM selection failed");
-            continue;
+        while (true) {
+            // If the scan failed, wait for a retry request instead of blocking forever.
+            if (atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+                if (atomic_exchange(&s_rom_scan_retry, false)) {
+                    atomic_store(&s_rom_menu_ready, false);
+                    atomic_store(&s_rom_scan_done, false);
+                    atomic_store(&s_rom_scan_success, false);
+                    atomic_store(&s_rom_list_initialized, false);
+                    atomic_store(&s_rom_list_offset, 0);
+                    ui_lock();
+                    atomic_store(&s_rom_count, 0);
+                    ui_unlock();
+                    update_status_detail("STARTING", "LOADING ROM INDEX", ROM_DIR);
+                    if (xTaskCreatePinnedToCore(rom_scan_task, "romscan", ROM_SCAN_TASK_STACK, NULL,
+                                                ROM_SCAN_TASK_PRIORITY, NULL, ROM_SCAN_TASK_CORE) != pdPASS) {
+                        ESP_LOGW(TAG, "Could not create ROM scan task; scanning synchronously");
+                        run_rom_scan();
+                    }
+                    // Let the scan progress redraw the menu.
+                }
+                vTaskDelay(pdMS_TO_TICKS(20));
+                continue;
+            }
+
+            if (xQueueReceive(s_rom_queue, rom_path, pdMS_TO_TICKS(50)) == pdTRUE) {
+                break;
+            }
         }
         // Do not load or run a game while the background scan/cache write is active.
         while (!atomic_load(&s_rom_scan_done)) {
@@ -3560,6 +3617,8 @@ static void emu_task(void *arg)
 void app_main(void)
 {
     atomic_store(&s_rom_scan_done, true);
+    atomic_store(&s_rom_scan_success, false);
+    atomic_store(&s_rom_scan_retry, false);
     atomic_store(&s_audio_volume, 80);
     atomic_store(&s_audio_source_rate, AUDIO_CORE_SAMPLE_RATE);
     atomic_store(&s_audio_paused, false);
