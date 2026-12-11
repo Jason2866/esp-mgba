@@ -17,11 +17,10 @@ Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-
 ## Funktionen
 
 - GBA-ROMs werden unterstützt.
-- Das Stammverzeichnis der SD-Karte wird automatisch nach `.gba`- und `.zip`-Dateien durchsucht.
-- `.zip`-Dateien werden automatisch entpackt; die enthaltene `.gba`-ROM wird direkt gestartet.
-- Batteriespeicherstand wird unterstützt, gespeichert als `/sdcard/<ROM-Dateiname>.sav`.
-- 5 Schnellspeicher-Slots werden unterstützt, gespeichert als `/sdcard/<ROM-Dateiname>.ss0` bis `.ss4`.
-- Eine optionale GBA-BIOS-Datei wird unterstützt: `/sdcard/gba_bios.bin`.
+- Das Verzeichnis `/roms/gba` auf der SD-Karte wird automatisch nach `.gba`-Dateien und `.zip`-Archiven mit genau einer `.gba`-ROM durchsucht.
+- `.zip`-ROMs werden automatisch entpackt; die enthaltene `.gba`-ROM wird direkt gestartet.
+- Batterie- und Schnellspeicherstände werden neben der jeweiligen ROM in `/roms/gba` gespeichert.
+- Eine optionale GBA-BIOS-Datei wird unterstützt: `/bios/gba_bios.bin`.
 - USB-Host-Gamepad-Unterstützung (PS5 DualSense / DualSense Edge, DualShock 4, generische USB-HID-Gamepads und kabelgebundene XInput-Controller).
 - Laufzeitoptionen: 1x/2x-Bildschirmskalierung, linearer/Nächster-Nachbar-Filter, Audio-Umschalter, Lautstärkeregelung, Schnellvorlauf, Frame-Skip, FPS-Anzeige.
 - Einstellungen werden in `/sdcard/esp-mgba.cfg` gespeichert.
@@ -84,28 +83,28 @@ pio run
 
 ## SD-Karten-Dateien
 
-ROMs ins Stammverzeichnis der SD-Karte legen:
+GBA-ROMs in das Verzeichnis `/roms/gba` auf der SD-Karte legen. Unterstützt werden `.gba`-Dateien oder `.zip`-Archive mit genau einer `.gba`-ROM:
 
 ```text
-/sdcard/game.gba
-/sdcard/game.zip
+/sdcard/roms/gba/game.gba
+/sdcard/roms/gba/game.zip
 ```
 
 Optionales BIOS:
 
 ```text
-/sdcard/gba_bios.bin
+/sdcard/bios/gba_bios.bin
 ```
 
 Zur Laufzeit automatisch erstellt:
 
 ```text
-/sdcard/<ROM-Dateiname>.sav      Batteriespeicherstand
-/sdcard/<ROM-Dateiname>.ss0      Schnellspeicher-Slot S1
-/sdcard/<ROM-Dateiname>.ss1      Schnellspeicher-Slot S2
-/sdcard/<ROM-Dateiname>.ss2      Schnellspeicher-Slot S3
-/sdcard/<ROM-Dateiname>.ss3      Schnellspeicher-Slot S4
-/sdcard/<ROM-Dateiname>.ss4      Schnellspeicher-Slot S5
+/sdcard/roms/gba/<ROM-Dateiname>.sav      Batteriespeicherstand
+/sdcard/roms/gba/<ROM-Dateiname>.ss0      Schnellspeicher-Slot S1
+/sdcard/roms/gba/<ROM-Dateiname>.ss1      Schnellspeicher-Slot S2
+/sdcard/roms/gba/<ROM-Dateiname>.ss2      Schnellspeicher-Slot S3
+/sdcard/roms/gba/<ROM-Dateiname>.ss3      Schnellspeicher-Slot S4
+/sdcard/roms/gba/<ROM-Dateiname>.ss4      Schnellspeicher-Slot S5
 /sdcard/esp-mgba.cfg             Emulator-Einstellungen
 ```
 
@@ -200,7 +199,7 @@ game_scale=2
 
 ## Hinweise
 
-- Die ROM-Auswahlseite durchsucht nur das Stammverzeichnis der SD-Karte nach `.gba`- und `.zip`-Dateien.
-- `.zip`-Archive müssen eine `.gba`-Datei enthalten.
+- Die ROM-Auswahlseite durchsucht nur `/roms/gba` auf der SD-Karte nach `.gba`- und `.zip`-Dateien.
+- Jedes `.zip`-Archiv sollte genau eine `.gba`-ROM enthalten.
 - Größere ROMs werden zunächst vollständig in den PSRAM geladen; bei Speichermangel wird ein seitenbasierter ROM-Cache verwendet.
-- Ohne `gba_bios.bin` läuft der Emulator bei den meisten Spielen trotzdem, aber einzelne Spiele oder das BIOS-Intro-Verhalten können abweichen.
+- Ohne `/bios/gba_bios.bin` läuft der Emulator bei den meisten Spielen trotzdem, aber einzelne Spiele oder das BIOS-Intro-Verhalten können abweichen.

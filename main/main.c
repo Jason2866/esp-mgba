@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "driver/gpio.h"
@@ -50,7 +51,7 @@
 #define GBA_HEIGHT         160
 #define DEFAULT_GBA_SCALE  2
 #define MIN_GBA_SCALE      1
-#define MAX_GBA_SCALE      2
+#define MAX_GBA_SCALE      3
 #define GBA_FPS            60
 #define DEFAULT_FRAMESKIP  1
 #define MAX_FRAMESKIP      5
@@ -58,10 +59,11 @@
 #define AUTO_FRAMESKIP     1
 #define AUTO_FSKIP_DOWN_FPS 57.0f
 #define AUTO_FSKIP_UP_FPS   59.5f
-#define ROM_DIR            "/sdcard"
-#define SETTINGS_PATH      ROM_DIR "/esp-mgba.cfg"
+#define SD_CARD_ROOT       "/sdcard"
+#define ROM_DIR            SD_CARD_ROOT "/roms/gba"
+#define BIOS_PATH          SD_CARD_ROOT "/bios/gba_bios.bin"
+#define SETTINGS_PATH      SD_CARD_ROOT "/esp-mgba.cfg"
 #define ROM_PATH_MAX       256
-#define ROM_LIST_MAX       64
 #define ROM_VISIBLE_MAX    8
 #define ZIP_IO_CHUNK       4096
 #define ZIP_DICT_SIZE      TINFL_LZ_DICT_SIZE
@@ -86,12 +88,21 @@
 #define AUDIO_RING_CHUNKS   96
 #define AUDIO_MAX_POST_CHUNKS 8
 #define AUDIO_RESAMPLE_SOURCE_SAMPLES 4096
+#define ROM_SCAN_TASK_STACK (4 * 1024)
+#define ROM_SCAN_TASK_PRIORITY 3
+#define ROM_SCAN_TASK_CORE  0
+#define ROM_SCAN_REDRAW_INTERVAL_US 250000
+#define ROM_CACHE_PATH      SD_CARD_ROOT "/roms/.gba_rom_index"
+#define ROM_CACHE_TEMP_PATH SD_CARD_ROOT "/roms/.gba_rom_index.tmp"
+#define ROM_CACHE_MAGIC     0x524F4D47u
+#define ROM_CACHE_VERSION   5u
 #define AUDIO_RESAMPLE_DEST_SAMPLES 4096
 #define AUDIO_CODEC_WRITE_SAMPLES 512
 #define MEM_MONITOR_CORE   1
 #define TOUCH_MAX_POINTS   5
 #define TOUCH_POLL_MS      15
 #define TOUCH_RELEASE_POLL_MS 20
+#define TOUCH_UI_GUARD_MS 200
 #define MEM_MONITOR_STACK  (3 * 1024)
 #define MEM_MONITOR_PRIORITY 1
 #define MEM_MONITOR_INTERVAL_MS 5000
@@ -205,6 +216,10 @@ static const menu_button_t s_menu_buttons[] = {
 static _Atomic uint32_t s_keys;
 static _Atomic ui_mode_t s_ui_mode;
 static _Atomic bool s_rom_menu_ready;
+static _Atomic bool s_rom_scan_done;
+static _Atomic bool s_rom_list_initialized;
+static _Atomic bool s_rom_scan_success;
+static _Atomic bool s_rom_scan_retry;
 static _Atomic bool s_fast_forward;
 static _Atomic bool s_audio_enabled;
 static _Atomic bool s_audio_paused;
@@ -253,9 +268,37 @@ static SemaphoreHandle_t s_ppa_done_sem;
 static void *s_rom_data;
 static size_t s_rom_size;
 static char s_loaded_rom_path[ROM_PATH_MAX];
-static char s_rom_paths[ROM_LIST_MAX][ROM_PATH_MAX];
-static size_t s_rom_sizes[ROM_LIST_MAX];
-static size_t s_rom_count;
+typedef struct {
+    char path[ROM_PATH_MAX];
+    size_t size;
+    int64_t modified;
+} rom_entry_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t count;
+    int64_t directory_modified;
+    uint64_t directory_size;
+    uint64_t names_xor;
+    uint64_t names_sum;
+} rom_cache_header_t;
+
+typedef struct {
+    uint32_t count;
+    uint64_t names_xor;
+    uint64_t names_sum;
+} rom_name_fingerprint_t;
+
+typedef struct {
+    char path[ROM_PATH_MAX];
+    uint64_t size;
+    int64_t modified;
+} rom_cache_entry_t;
+
+static rom_entry_t *s_roms;
+static size_t s_rom_capacity;
+static _Atomic size_t s_rom_count;
 static bool s_game_running;
 static rect_t s_game_rect;
 static char s_state_path[STATE_PATH_MAX];
@@ -473,22 +516,28 @@ static bool has_zip_ext(const char *name)
            (ext[3] == 'p' || ext[3] == 'P');
 }
 
-static size_t file_size_bytes(const char *path)
+static bool file_metadata(const char *path, size_t *size, int64_t *modified)
 {
-    FILE *file = fopen(path, "rb");
-    if (!file) {
-        return 0;
+    struct stat info;
+    if (stat(path, &info) != 0 || info.st_size < 0 || (uintmax_t)info.st_size > SIZE_MAX) {
+        return false;
     }
 
-    size_t size = 0;
-    if (fseek(file, 0, SEEK_END) == 0) {
-        long end = ftell(file);
-        if (end > 0) {
-            size = (size_t)end;
-        }
+    *size = (size_t)info.st_size;
+    *modified = (int64_t)info.st_mtime;
+    return true;
+}
+
+static bool rom_directory_marker(int64_t *modified, uint64_t *size)
+{
+    struct stat info;
+    if (stat(ROM_DIR, &info) != 0 || info.st_size < 0) {
+        return false;
     }
-    fclose(file);
-    return size;
+
+    *modified = (int64_t)info.st_mtime;
+    *size = (uint64_t)info.st_size;
+    return true;
 }
 
 static void format_rom_size(size_t bytes, char *out, size_t out_size)
@@ -691,7 +740,11 @@ static void draw_menu_button(const menu_button_t *btn)
         fill = show ? RGB565(70, 118, 62) : RGB565(82, 92, 74);
     } else if (btn->cmd == EMU_CMD_CYCLE_SCALE) {
         uint8_t scale = atomic_load(&s_game_scale);
-        snprintf(state_label, sizeof(state_label), "SCALE %ux", (unsigned)scale);
+        if (scale >= MAX_GBA_SCALE) {
+            snprintf(state_label, sizeof(state_label), "FULL");
+        } else {
+            snprintf(state_label, sizeof(state_label), "SCALE %ux", (unsigned)scale);
+        }
         label = state_label;
         fill = scale == 1 ? RGB565(92, 86, 118) : RGB565(46, 112, 126);
     } else if (btn->cmd == EMU_CMD_TOGGLE_SCALE_LINEAR) {
@@ -761,9 +814,14 @@ static void draw_changed_buttons(uint32_t old_keys, uint32_t new_keys)
     ui_unlock();
 }
 
-static void draw_rom_menu(size_t count)
+static void draw_rom_menu(bool scanning)
 {
     ui_lock();
+    if (atomic_load(&s_ui_mode) != UI_MODE_ROM_SELECT || !atomic_load(&s_rom_menu_ready)) {
+        ui_unlock();
+        return;
+    }
+    size_t count = atomic_load(&s_rom_count);
     clear_screen(RGB565(12, 18, 24));
     fill_rect(40, 26, s_lcd_width - 80, 48, RGB565(32, 44, 54));
     draw_border(40, 26, s_lcd_width - 80, 48, RGB565(180, 198, 204));
@@ -780,17 +838,17 @@ static void draw_rom_menu(size_t count)
         int y = 96 + (int)i * 44;
         size_t rom_index = offset + i;
         char size_text[12];
-        format_rom_size(s_rom_sizes[rom_index], size_text, sizeof(size_text));
+        format_rom_size(s_roms[rom_index].size, size_text, sizeof(size_text));
         fill_rect(80, y, s_lcd_width - 160, 34, RGB565(28, 68 + i * 10, 82));
         draw_border(80, y, s_lcd_width - 160, 34, RGB565(190, 210, 210));
-        draw_text(98, y + 8, path_basename(s_rom_paths[rom_index]), RGB565(242, 248, 236), 2, s_lcd_width - 286);
+        draw_text(98, y + 8, path_basename(s_roms[rom_index].path), RGB565(242, 248, 236), 2, s_lcd_width - 286);
         fill_rect(s_lcd_width - 174, y + 4, 84, 26, RGB565(22, 42, 50));
         draw_text(s_lcd_width - 164, y + 10, size_text, RGB565(238, 230, 168), 2, 72);
     }
 
     if (count > ROM_VISIBLE_MAX) {
-        draw_page_button(686, 96, 58, 58, true, offset > 0);
-        draw_page_button(686, 390, 58, 58, false, offset + visible < count);
+        draw_page_button(686, 96, 58, 58, true, true);
+        draw_page_button(686, 390, 58, 58, false, true);
         char page[24];
         snprintf(page, sizeof(page), "%u/%u",
                  (unsigned)(offset / ROM_VISIBLE_MAX + 1),
@@ -800,10 +858,23 @@ static void draw_rom_menu(size_t count)
 
     if (count == 0) {
         fill_rect(120, 180, s_lcd_width - 240, 60, RGB565(96, 32, 32));
-        draw_text(148, 202, "ROM NOT FOUND", RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
+        if (!scanning && atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+            draw_text(148, 194, "SCAN FAILED", RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
+            draw_text(148, 216, "TAP TO RETRY", RGB565(255, 235, 220), 2, s_lcd_width - 296);
+        } else {
+            draw_text(148, 202, scanning ? "SCANNING ROMS..." : "ROM NOT FOUND",
+                      RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
+        }
+    } else if (scanning) {
+        draw_text(s_lcd_width - 80, 42, "SCAN", RGB565(230, 236, 220), 2, 60);
     }
     flush_lcd_fb();
     ui_unlock();
+}
+
+static void draw_rom_menu_if_visible(bool scanning)
+{
+    draw_rom_menu(scanning);
 }
 
 static void draw_status_screen(const char *title, const char *line1, const char *line2)
@@ -902,8 +973,8 @@ static void draw_gba_frame(void)
     if (scale < MIN_GBA_SCALE || scale > MAX_GBA_SCALE) {
         scale = DEFAULT_GBA_SCALE;
     }
-    const int out_w = GBA_WIDTH * scale;
-    const int out_h = GBA_HEIGHT * scale;
+    const int out_w = (scale == MAX_GBA_SCALE) ? s_lcd_width : GBA_WIDTH * scale;
+    const int out_h = (scale == MAX_GBA_SCALE) ? s_lcd_height : GBA_HEIGHT * scale;
     const int dst_x = (s_lcd_width - out_w) / 2;
     const int dst_y = (s_lcd_height - out_h) / 2;
     s_game_rect = (rect_t) { dst_x, dst_y, out_w, out_h };
@@ -919,7 +990,8 @@ static void draw_gba_frame(void)
         return;
     }
 
-    if (USE_PPA_GAME_SCALE && atomic_load(&s_scale_linear) && s_ppa_srm) {
+    if (USE_PPA_GAME_SCALE && atomic_load(&s_scale_linear) && s_ppa_srm &&
+            (out_w % GBA_WIDTH) == 0 && (out_h % GBA_HEIGHT) == 0) {
         // PPA driver does its own input C2M and output M2C cache sync, so the
         // explicit flushes here would just walk thousands of cache lines for
         // no benefit. CPU does not read the LCD framebuffer game area, so no
@@ -945,8 +1017,8 @@ static void draw_gba_frame(void)
                 .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
             },
             .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
-            .scale_x = scale,
-            .scale_y = scale,
+            .scale_x = (float)out_w / (float)GBA_WIDTH,
+            .scale_y = (float)out_h / (float)GBA_HEIGHT,
             .mode = s_ppa_done_sem ? PPA_TRANS_MODE_NON_BLOCKING : PPA_TRANS_MODE_BLOCKING,
         };
         esp_err_t ppa_ret = ppa_do_scale_rotate_mirror(s_ppa_srm, &ppa_cfg);
@@ -965,7 +1037,29 @@ static void draw_gba_frame(void)
         }
     }
 
-    if (scale == 2 && (dst_x & 1) == 0) {
+    if (out_w == 800 && out_h == 480) {
+        for (int y = 0; y < GBA_HEIGHT; ++y) {
+            const uint16_t *src = (const uint16_t *)&s_render_framebuffer[y * GBA_WIDTH];
+            uint32_t *dst0 = (uint32_t *)(s_lcd_fb + (y * 3 + 0) * 800);
+            uint32_t *dst1 = (uint32_t *)(s_lcd_fb + (y * 3 + 1) * 800);
+            uint32_t *dst2 = (uint32_t *)(s_lcd_fb + (y * 3 + 2) * 800);
+
+            for (int gx = 0; gx < GBA_WIDTH / 3; ++gx) {
+                uint32_t p0 = src[gx * 3 + 0];
+                uint32_t p1 = src[gx * 3 + 1];
+                uint32_t p2 = src[gx * 3 + 2];
+                uint32_t w0 = p0 | (p0 << 16);
+                uint32_t w1 = p0 | (p1 << 16);
+                uint32_t w2 = p1 | (p1 << 16);
+                uint32_t w3 = p1 | (p2 << 16);
+                uint32_t w4 = p2 | (p2 << 16);
+                int dx = gx * 5;
+                dst0[dx + 0] = w0; dst0[dx + 1] = w1; dst0[dx + 2] = w2; dst0[dx + 3] = w3; dst0[dx + 4] = w4;
+                dst1[dx + 0] = w0; dst1[dx + 1] = w1; dst1[dx + 2] = w2; dst1[dx + 3] = w3; dst1[dx + 4] = w4;
+                dst2[dx + 0] = w0; dst2[dx + 1] = w1; dst2[dx + 2] = w2; dst2[dx + 3] = w3; dst2[dx + 4] = w4;
+            }
+        }
+    } else if (scale == 2 && (dst_x & 1) == 0) {
         for (int y = 0; y < GBA_HEIGHT; ++y) {
             const uint16_t *src = (const uint16_t *)&s_render_framebuffer[y * GBA_WIDTH];
             uint32_t *dst0 = (uint32_t *)(s_lcd_fb + (dst_y + y * 2) * s_lcd_width + dst_x);
@@ -978,16 +1072,12 @@ static void draw_gba_frame(void)
             }
         }
     } else {
-        for (int y = 0; y < GBA_HEIGHT; ++y) {
-            const uint16_t *src = (const uint16_t *)&s_render_framebuffer[y * GBA_WIDTH];
-            for (int sy = 0; sy < scale; ++sy) {
-                uint16_t *dst = s_lcd_fb + (dst_y + y * scale + sy) * s_lcd_width + dst_x;
-                for (int x = 0; x < GBA_WIDTH; ++x) {
-                    uint16_t px = src[x];
-                    for (int sx = 0; sx < scale; ++sx) {
-                        *dst++ = px;
-                    }
-                }
+        for (int y = 0; y < out_h; ++y) {
+            int sy = (y * GBA_HEIGHT) / out_h;
+            const uint16_t *src = (const uint16_t *)&s_render_framebuffer[sy * GBA_WIDTH];
+            uint16_t *dst = s_lcd_fb + (dst_y + y) * s_lcd_width + dst_x;
+            for (int x = 0; x < out_w; ++x) {
+                dst[x] = src[(x * GBA_WIDTH) / out_w];
             }
         }
     }
@@ -1006,7 +1096,9 @@ static void redraw_game_screen(void)
     } else {
         draw_gba_frame();
     }
-    draw_buttons();
+    if (atomic_load(&s_game_scale) < MAX_GBA_SCALE) {
+        draw_buttons();
+    }
 }
 
 static void request_render_frame(void)
@@ -1601,33 +1693,454 @@ static void audio_task(void *arg)
     }
 }
 
-static size_t scan_roms(void)
+static bool reserve_rom_list(size_t capacity)
+{
+    if (capacity > SIZE_MAX / sizeof(*s_roms)) {
+        return false;
+    }
+
+    rom_entry_t *roms = heap_caps_realloc(s_roms, capacity * sizeof(*s_roms),
+                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!roms) {
+        return false;
+    }
+
+    s_roms = roms;
+    s_rom_capacity = capacity;
+    return true;
+}
+
+static bool append_rom(const char *path, size_t size, int64_t modified, size_t *count_out)
+{
+    ui_lock();
+    size_t count = atomic_load(&s_rom_count);
+    if (count == s_rom_capacity) {
+        size_t new_capacity = s_rom_capacity ? s_rom_capacity * 2 : 32;
+        if (new_capacity < s_rom_capacity || !reserve_rom_list(new_capacity)) {
+            ui_unlock();
+            return false;
+        }
+    }
+
+    strlcpy(s_roms[count].path, path, sizeof(s_roms[count].path));
+    s_roms[count].size = size;
+    s_roms[count].modified = modified;
+    atomic_store(&s_rom_count, count + 1);
+    *count_out = count + 1;
+    ui_unlock();
+    return true;
+}
+
+static void reset_rom_list(void)
+{
+    ui_lock();
+    atomic_store(&s_rom_count, 0);
+    ui_unlock();
+}
+
+static void draw_rom_scan_progress(size_t count, int64_t *last_redraw_us)
+{
+    int64_t now_us = esp_timer_get_time();
+    if (count == 1 || ((count - 1) % ROM_VISIBLE_MAX) == 0 ||
+            now_us - *last_redraw_us >= ROM_SCAN_REDRAW_INTERVAL_US) {
+        atomic_store(&s_rom_menu_ready, true);
+        draw_rom_menu_if_visible(true);
+        *last_redraw_us = now_us;
+    }
+}
+
+static uint64_t hash_rom_entry(const char *name, size_t size, int64_t modified)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    while (*name) {
+        hash ^= (uint8_t)*name++;
+        hash *= 1099511628211ULL;
+    }
+    uint64_t values[] = { (uint64_t)size };
+    for (size_t value = 0; value < sizeof(values) / sizeof(values[0]); ++value) {
+        for (unsigned shift = 0; shift < 64; shift += 8) {
+            hash ^= (uint8_t)(values[value] >> shift);
+            hash *= 1099511628211ULL;
+        }
+    }
+    return hash;
+}
+
+static void add_rom_entry_fingerprint(rom_name_fingerprint_t *fingerprint, const char *name,
+                                      size_t size, int64_t modified)
+{
+    uint64_t hash = hash_rom_entry(name, size, modified);
+    ++fingerprint->count;
+    fingerprint->names_xor ^= hash;
+    fingerprint->names_sum += hash;
+}
+
+static bool rom_directory_fingerprint(rom_name_fingerprint_t *fingerprint)
 {
     DIR *dir = opendir(ROM_DIR);
     if (!dir) {
-        ESP_LOGE(TAG, "Failed to open ROM directory: " ROM_DIR);
-        return 0;
+        return false;
     }
 
-    s_rom_count = 0;
+    memset(fingerprint, 0, sizeof(*fingerprint));
     struct dirent *entry = NULL;
-    while ((entry = readdir(dir)) && s_rom_count < ROM_LIST_MAX) {
-        if (!has_gba_ext(entry->d_name) && !has_zip_ext(entry->d_name)) {
-            continue;
-        }
-
-        int written = snprintf(s_rom_paths[s_rom_count], ROM_PATH_MAX, ROM_DIR "/%s", entry->d_name);
-        if (written > 0 && written < ROM_PATH_MAX) {
-            s_rom_sizes[s_rom_count] = file_size_bytes(s_rom_paths[s_rom_count]);
-            ESP_LOGI(TAG, "ROM[%u]: %s (%u bytes)",
-                     (unsigned)s_rom_count, s_rom_paths[s_rom_count], (unsigned)s_rom_sizes[s_rom_count]);
-            ++s_rom_count;
+    while ((entry = readdir(dir))) {
+        if (has_gba_ext(entry->d_name) || has_zip_ext(entry->d_name)) {
+            char path[ROM_PATH_MAX];
+            int written = snprintf(path, sizeof(path), ROM_DIR "/%s", entry->d_name);
+            size_t size = 0;
+            int64_t modified = 0;
+            if (written <= 0 || (size_t)written >= sizeof(path) ||
+                    !file_metadata(path, &size, &modified)) {
+                continue;
+            }
+            if (fingerprint->count == UINT32_MAX) {
+                closedir(dir);
+                return false;
+            }
+            add_rom_entry_fingerprint(fingerprint, entry->d_name, size, modified);
         }
     }
 
     closedir(dir);
-    ESP_LOGI(TAG, "Found %u ROM file(s)", (unsigned)s_rom_count);
-    return s_rom_count;
+    return true;
+}
+
+static bool rom_list_fingerprint(rom_name_fingerprint_t *fingerprint)
+{
+    memset(fingerprint, 0, sizeof(*fingerprint));
+    ui_lock();
+    size_t count = atomic_load(&s_rom_count);
+    if (count > UINT32_MAX) {
+        ui_unlock();
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        add_rom_entry_fingerprint(fingerprint, path_basename(s_roms[i].path),
+                                  s_roms[i].size, s_roms[i].modified);
+    }
+    ui_unlock();
+    return true;
+}
+
+static bool load_rom_cache(bool *refresh_marker)
+{
+    *refresh_marker = false;
+    int64_t directory_modified = 0;
+    uint64_t directory_size = 0;
+    if (!rom_directory_marker(&directory_modified, &directory_size)) {
+        return false;
+    }
+
+    FILE *file = fopen(ROM_CACHE_PATH, "rb");
+    if (!file) {
+        return false;
+    }
+
+    bool valid = false;
+    rom_cache_header_t header;
+    if (fread(&header, sizeof(header), 1, file) != 1 ||
+            header.magic != ROM_CACHE_MAGIC || header.version != ROM_CACHE_VERSION ||
+            header.count > SIZE_MAX / sizeof(rom_cache_entry_t)) {
+        goto done;
+    }
+
+    if (fseek(file, 0, SEEK_END) != 0) {
+        goto done;
+    }
+    long file_size = ftell(file);
+    if (file_size < 0 || fseek(file, (long)sizeof(header), SEEK_SET) != 0) {
+        goto done;
+    }
+    uint64_t expected_size = sizeof(header) + (uint64_t)header.count * sizeof(rom_cache_entry_t);
+    if ((uint64_t)file_size != expected_size) {
+        goto done;
+    }
+
+    bool marker_changed = directory_modified <= 0 ||
+                          header.directory_modified != directory_modified ||
+                          header.directory_size != directory_size;
+
+    reset_rom_list();
+    for (uint32_t i = 0; i < header.count; ++i) {
+        rom_cache_entry_t cached;
+        if (fread(&cached, sizeof(cached), 1, file) != 1 ||
+                !memchr(cached.path, '\0', sizeof(cached.path)) || cached.size > SIZE_MAX) {
+            goto invalid;
+        }
+
+        size_t directory_length = strlen(ROM_DIR);
+        if (strncmp(cached.path, ROM_DIR, directory_length) != 0 ||
+                cached.path[directory_length] != '/' ||
+                (!has_gba_ext(path_basename(cached.path)) && !has_zip_ext(path_basename(cached.path)))) {
+            goto invalid;
+        }
+
+        size_t size = (size_t)cached.size;
+        int64_t modified = cached.modified;
+
+        size_t count = 0;
+        if (!append_rom(cached.path, size, modified, &count)) {
+            goto invalid;
+        }
+    }
+
+    // FAT directory timestamps are not sufficient to detect entry changes reliably.
+    // Compare current ROM names and sizes with the restored index before accepting it.
+    rom_name_fingerprint_t directory_entries;
+    rom_name_fingerprint_t cached_entries;
+    if (!rom_directory_fingerprint(&directory_entries) ||
+            !rom_list_fingerprint(&cached_entries) ||
+            directory_entries.count != header.count || cached_entries.count != header.count ||
+            directory_entries.names_xor != header.names_xor ||
+            directory_entries.names_sum != header.names_sum ||
+            cached_entries.names_xor != header.names_xor ||
+            cached_entries.names_sum != header.names_sum) {
+        goto invalid;
+    }
+
+    int64_t marker_after = 0;
+    uint64_t size_after = 0;
+    valid = rom_directory_marker(&marker_after, &size_after) && marker_after == directory_modified &&
+            size_after == directory_size;
+    if (valid) {
+        *refresh_marker = marker_changed;
+        ESP_LOGI(TAG, "Loaded %u ROM file(s) from cache", (unsigned)atomic_load(&s_rom_count));
+        goto done;
+    }
+
+invalid:
+    reset_rom_list();
+done:
+    fclose(file);
+    if (!valid) {
+        draw_rom_menu_if_visible(true);
+    }
+    return valid;
+}
+
+static void save_rom_cache(int64_t directory_modified, uint64_t directory_size)
+{
+    size_t count = atomic_load(&s_rom_count);
+    if (count > UINT32_MAX) {
+        return;
+    }
+
+    FILE *file = fopen(ROM_CACHE_TEMP_PATH, "wb");
+    if (!file) {
+        ESP_LOGW(TAG, "Could not create ROM cache file");
+        return;
+    }
+
+    rom_cache_header_t header = {
+        .magic = ROM_CACHE_MAGIC,
+        .version = ROM_CACHE_VERSION,
+        .count = (uint32_t)count,
+        .directory_modified = directory_modified,
+        .directory_size = directory_size,
+    };
+    rom_name_fingerprint_t names = {0};
+    if (!rom_list_fingerprint(&names)) {
+        fclose(file);
+        remove(ROM_CACHE_TEMP_PATH);
+        return;
+    }
+    header.names_xor = names.names_xor;
+    header.names_sum = names.names_sum;
+    bool ok = fwrite(&header, sizeof(header), 1, file) == 1;
+    for (size_t i = 0; ok && i < count; ++i) {
+        rom_cache_entry_t cached = {0};
+        ui_lock();
+        strlcpy(cached.path, s_roms[i].path, sizeof(cached.path));
+        cached.size = s_roms[i].size;
+        cached.modified = s_roms[i].modified;
+        ui_unlock();
+        ok = fwrite(&cached, sizeof(cached), 1, file) == 1;
+    }
+
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    if (ok) {
+        remove(ROM_CACHE_PATH);
+        if (rename(ROM_CACHE_TEMP_PATH, ROM_CACHE_PATH) == 0) {
+            ESP_LOGI(TAG, "Saved ROM cache with %u entry(ies)", (unsigned)count);
+            return;
+        }
+    }
+
+    remove(ROM_CACHE_TEMP_PATH);
+}
+
+static bool update_rom_cache_for_extracted_zip(const char *zip_path, const char *rom_path)
+{
+    size_t size = 0;
+    int64_t modified = 0;
+    if (!file_metadata(rom_path, &size, &modified)) {
+        return false;
+    }
+
+    ui_lock();
+    size_t count = atomic_load(&s_rom_count);
+    size_t zip_index = SIZE_MAX;
+    size_t rom_index = SIZE_MAX;
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(s_roms[i].path, zip_path) == 0) {
+            zip_index = i;
+        } else if (strcmp(s_roms[i].path, rom_path) == 0) {
+            rom_index = i;
+        }
+    }
+    if (zip_index == SIZE_MAX) {
+        ui_unlock();
+        return false;
+    }
+
+    if (rom_index != SIZE_MAX) {
+        for (size_t i = zip_index; i + 1 < count; ++i) {
+            s_roms[i] = s_roms[i + 1];
+        }
+        --count;
+        atomic_store(&s_rom_count, count);
+        rom_index = SIZE_MAX;
+        for (size_t i = 0; i < count; ++i) {
+            if (strcmp(s_roms[i].path, rom_path) == 0) {
+                rom_index = i;
+                break;
+            }
+        }
+        if (rom_index == SIZE_MAX) {
+            ui_unlock();
+            return false;
+        }
+    } else {
+        strlcpy(s_roms[zip_index].path, rom_path, sizeof(s_roms[zip_index].path));
+        rom_index = zip_index;
+    }
+    s_roms[rom_index].size = size;
+    s_roms[rom_index].modified = modified;
+    ui_unlock();
+
+    int64_t directory_modified = 0;
+    uint64_t directory_size = 0;
+    rom_name_fingerprint_t directory_names;
+    rom_name_fingerprint_t list_names;
+    if (!rom_directory_marker(&directory_modified, &directory_size) ||
+            !rom_directory_fingerprint(&directory_names) ||
+            !rom_list_fingerprint(&list_names) ||
+            directory_names.count != list_names.count ||
+            directory_names.names_xor != list_names.names_xor ||
+            directory_names.names_sum != list_names.names_sum) {
+        ESP_LOGW(TAG, "ROM cache update skipped after ZIP extraction; directory changed unexpectedly");
+        return false;
+    }
+
+    save_rom_cache(directory_modified, directory_size);
+    return true;
+}
+
+static bool scan_roms(void)
+{
+    int64_t directory_modified = 0;
+    uint64_t directory_size = 0;
+    bool have_directory_marker = rom_directory_marker(&directory_modified, &directory_size);
+    DIR *dir = opendir(ROM_DIR);
+    if (!dir) {
+        ESP_LOGE(TAG, "Failed to open ROM directory: " ROM_DIR);
+        return false;
+    }
+
+    int64_t last_redraw_us = 0;
+    struct dirent *entry = NULL;
+    bool complete = true;
+    while ((entry = readdir(dir))) {
+        if (!has_gba_ext(entry->d_name) && !has_zip_ext(entry->d_name)) {
+            continue;
+        }
+
+        char path[ROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), ROM_DIR "/%s", entry->d_name);
+        if (written > 0 && (size_t)written < sizeof(path)) {
+            size_t size = 0;
+            int64_t modified = 0;
+            if (!file_metadata(path, &size, &modified)) {
+                continue;
+            }
+            size_t count = 0;
+            if (!append_rom(path, size, modified, &count)) {
+                ESP_LOGE(TAG, "Insufficient PSRAM for ROM list beyond %u entries",
+                         (unsigned)atomic_load(&s_rom_count));
+                complete = false;
+                break;
+            }
+
+            ESP_LOGI(TAG, "ROM[%u]: %s (%u bytes)", (unsigned)(count - 1), path, (unsigned)size);
+            draw_rom_scan_progress(count, &last_redraw_us);
+        }
+    }
+
+    closedir(dir);
+    ESP_LOGI(TAG, "Found %u ROM file(s)", (unsigned)atomic_load(&s_rom_count));
+
+    int64_t marker_after = 0;
+    uint64_t size_after = 0;
+    if (complete && have_directory_marker && rom_directory_marker(&marker_after, &size_after) &&
+            marker_after == directory_modified && size_after == directory_size) {
+        save_rom_cache(directory_modified, directory_size);
+    }
+
+    if (!complete) {
+        // Treat allocation failures as a failed scan; do not keep partial results.
+        reset_rom_list();
+        return false;
+    }
+
+    return true;
+}
+
+static void run_rom_scan(void)
+{
+    bool refresh_marker = false;
+    bool cache_loaded = load_rom_cache(&refresh_marker);
+    if (cache_loaded && refresh_marker) {
+        int64_t directory_modified = 0;
+        uint64_t directory_size = 0;
+        if (rom_directory_marker(&directory_modified, &directory_size)) {
+            save_rom_cache(directory_modified, directory_size);
+        }
+    }
+    if (!cache_loaded) {
+        ESP_LOGI(TAG, "ROM index cache missing or invalid; performing full scan");
+    }
+
+    // Track scan completion separately from scan success: an empty directory is a valid result,
+    // but opendir/PSRAM allocation failures should be treated as a failed scan with a retry.
+    bool scan_ok = cache_loaded ? true : scan_roms();
+
+    atomic_store(&s_rom_menu_ready, true);
+    draw_rom_menu_if_visible(false);
+    atomic_store(&s_rom_scan_success, scan_ok);
+    atomic_store(&s_rom_list_initialized, scan_ok);
+    atomic_store(&s_rom_scan_done, true);
+    atomic_store(&s_rom_menu_ready, true);
+}
+
+static void rom_scan_task(void *arg)
+{
+    (void)arg;
+    run_rom_scan();
+    vTaskDelete(NULL);
+}
+
+static bool copy_rom_path(size_t index, char *out, size_t out_size)
+{
+    ui_lock();
+    bool valid = index < atomic_load(&s_rom_count);
+    if (valid) {
+        strlcpy(out, s_roms[index].path, out_size);
+    }
+    ui_unlock();
+    return valid;
 }
 
 static void log_heap_state(const char *label, size_t need)
@@ -2094,6 +2607,9 @@ static bool extract_zip_rom_to_sd(const char *path, char *out_path, size_t out_p
         ESP_LOGW(TAG, "ZIP: %s already extracted; using %s", path_basename(path), out_path);
         fclose(fp);
         remove(path);
+        if (!update_rom_cache_for_extracted_zip(path, out_path)) {
+            atomic_store(&s_rom_list_initialized, false);
+        }
         return true;
     }
 
@@ -2136,6 +2652,9 @@ static bool extract_zip_rom_to_sd(const char *path, char *out_path, size_t out_p
 
     ESP_LOGW(TAG, "ZIP: extracted OK, deleting original ZIP: %s", path);
     remove(path);
+    if (!update_rom_cache_for_extracted_zip(path, out_path)) {
+        atomic_store(&s_rom_list_initialized, false);
+    }
     draw_zip_progress(target_name, usize, usize);
     return true;
 }
@@ -2429,24 +2948,43 @@ static void touch_task(void *arg)
     (void)arg;
 
     uint32_t last_keys = 0;
-    uint8_t last_rom_index = 0xff;
+    size_t last_rom_index = SIZE_MAX;
     emu_cmd_t last_menu_cmd = EMU_CMD_NONE;
     bool ui_touch_latched = false;
+    ui_mode_t last_ui_mode = atomic_load(&s_ui_mode);
+    bool last_rom_menu_ready = atomic_load(&s_rom_menu_ready);
+    int64_t ui_guard_until_us = 0;
     while (true) {
         if (s_touch_irq_mode) {
             TickType_t wait_ticks = last_keys ? pdMS_TO_TICKS(TOUCH_RELEASE_POLL_MS) : portMAX_DELAY;
             ulTaskNotifyTake(pdTRUE, wait_ticks);
         }
 
+        int64_t now_us = esp_timer_get_time();
         uint32_t keys = 0;
-        uint8_t selected_rom = 0xff;
+        size_t selected_rom = SIZE_MAX;
         bool menu_pressed = false;
         emu_cmd_t menu_cmd = EMU_CMD_NONE;
         ui_mode_t ui_mode = atomic_load(&s_ui_mode);
+        bool rom_menu_ready = atomic_load(&s_rom_menu_ready);
+        // Guard against stale touches during UI transitions (e.g. returning from game menu to ROM list).
+        // We require a touch release after switching UI modes, and after the ROM menu becomes ready.
+        if (ui_mode != last_ui_mode || (ui_mode == UI_MODE_ROM_SELECT && rom_menu_ready && !last_rom_menu_ready)) {
+            ui_touch_latched = true;
+            // Give the touch controller time to settle after switching screens to avoid a bounce
+            // selecting a ROM immediately after leaving the game menu.
+            ui_guard_until_us = now_us + (int64_t)TOUCH_UI_GUARD_MS * 1000;
+            last_rom_index = SIZE_MAX;
+            last_menu_cmd = EMU_CMD_NONE;
+        }
+        last_ui_mode = ui_mode;
+        last_rom_menu_ready = rom_menu_ready;
+        bool in_ui_guard = (ui_guard_until_us != 0) && (now_us < ui_guard_until_us);
         bool touch_active = false;
         bool state_slot_changed = false;
 
-        if (s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
+        const bool touch_controls_active = (ui_mode != UI_MODE_GAME) || (atomic_load(&s_game_scale) < MAX_GBA_SCALE);
+        if (touch_controls_active && s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
             esp_lcd_touch_point_data_t points[TOUCH_MAX_POINTS] = {0};
             uint8_t point_num = 0;
             if (esp_lcd_touch_get_data(s_touch_handle, points, &point_num, TOUCH_MAX_POINTS) == ESP_OK && point_num > 0) {
@@ -2491,29 +3029,42 @@ static void touch_task(void *arg)
                         }
                     }
                 } else {
-                    if (!atomic_load(&s_rom_menu_ready)) {
+                    if (!rom_menu_ready) {
                         ui_touch_latched = true;
                     } else if (!ui_touch_latched) {
-                        for (uint8_t point = 0; point < point_num && selected_rom == 0xff; ++point) {
+                        // If the scan failed (e.g. ROM dir missing or out of PSRAM), offer a retry by tapping
+                        // the message box.
+                        if (atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+                            for (uint8_t point = 0; point < point_num; ++point) {
+                                if (point_in_rect(points[point].x, points[point].y, 120, 180, s_lcd_width - 240, 60)) {
+                                    atomic_store(&s_rom_scan_retry, true);
+                                    ui_touch_latched = true;
+                                    draw_rom_menu(true);
+                                    break;
+                                }
+                            }
+                        }
+                        for (uint8_t point = 0; point < point_num && selected_rom == SIZE_MAX; ++point) {
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 96, 58, 58)) {
                                 size_t offset = atomic_load(&s_rom_list_offset);
-                                if (offset > 0) {
-                                    size_t prev = offset > ROM_VISIBLE_MAX ? offset - ROM_VISIBLE_MAX : 0;
-                                    atomic_store(&s_rom_list_offset, prev);
-                                    draw_rom_menu(s_rom_count);
-                                    ui_touch_latched = true;
-                                }
+                                size_t prev = offset > 0
+                                              ? offset - ROM_VISIBLE_MAX
+                                              : ((s_rom_count - 1) / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX;
+                                atomic_store(&s_rom_list_offset, prev);
+                                draw_rom_menu(!atomic_load(&s_rom_scan_done));
+                                ui_touch_latched = true;
                                 break;
                             }
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 390, 58, 58)) {
                                 size_t offset = atomic_load(&s_rom_list_offset);
-                                if (offset + ROM_VISIBLE_MAX < s_rom_count) {
-                                    atomic_store(&s_rom_list_offset, offset + ROM_VISIBLE_MAX);
-                                    draw_rom_menu(s_rom_count);
-                                    ui_touch_latched = true;
-                                }
+                                size_t next = offset + ROM_VISIBLE_MAX < s_rom_count
+                                              ? offset + ROM_VISIBLE_MAX
+                                              : 0;
+                                atomic_store(&s_rom_list_offset, next);
+                                draw_rom_menu(!atomic_load(&s_rom_scan_done));
+                                ui_touch_latched = true;
                                 break;
                             }
 
@@ -2522,7 +3073,7 @@ static void touch_task(void *arg)
                             size_t visible = remaining < ROM_VISIBLE_MAX ? remaining : ROM_VISIBLE_MAX;
                             for (size_t i = 0; i < visible; ++i) {
                                 if (point_in_rect(points[point].x, points[point].y, 80, 96 + (int)i * 44, s_lcd_width - 160, 34)) {
-                                    selected_rom = (uint8_t)(offset + i);
+                                    selected_rom = offset + i;
                                     break;
                                 }
                             }
@@ -2538,10 +3089,15 @@ static void touch_task(void *arg)
             if (usb_menu_pressed) {
                 menu_pressed = true;
             }
-            atomic_store(&s_keys, keys);
-            if (keys != last_keys) {
-                draw_changed_buttons(last_keys, keys);
-                last_keys = keys;
+            if (atomic_load(&s_game_scale) < MAX_GBA_SCALE) {
+                atomic_store(&s_keys, keys);
+                if (keys != last_keys) {
+                    draw_changed_buttons(last_keys, keys);
+                    last_keys = keys;
+                }
+            } else {
+                atomic_store(&s_keys, 0);
+                last_keys = 0;
             }
             if (menu_pressed && last_menu_cmd == EMU_CMD_NONE) {
                 atomic_store(&s_ui_mode, UI_MODE_GAME_MENU);
@@ -2565,17 +3121,18 @@ static void touch_task(void *arg)
                 }
                 last_menu_cmd = menu_cmd;
             }
-        } else if (selected_rom != 0xff && selected_rom != last_rom_index) {
+        } else if (selected_rom != SIZE_MAX && selected_rom != last_rom_index) {
             char selected[ROM_PATH_MAX];
-            strlcpy(selected, s_rom_paths[selected_rom], sizeof(selected));
-            xQueueOverwrite(s_rom_queue, selected);
-            last_rom_index = selected_rom;
-            ui_touch_latched = true;
-        } else if (selected_rom == 0xff) {
-            last_rom_index = 0xff;
+            if (copy_rom_path(selected_rom, selected, sizeof(selected))) {
+                xQueueOverwrite(s_rom_queue, selected);
+                last_rom_index = selected_rom;
+                ui_touch_latched = true;
+            }
+        } else if (selected_rom == SIZE_MAX) {
+            last_rom_index = SIZE_MAX;
         }
 
-        if (!touch_active) {
+        if (!touch_active && !in_ui_guard) {
             ui_touch_latched = false;
         }
 
@@ -2611,30 +3168,74 @@ static void emu_task(void *arg)
     }
 
     while (true) {
+        while (!atomic_load(&s_rom_scan_done)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        bool reuse_rom_list = atomic_load(&s_rom_list_initialized) && atomic_load(&s_rom_scan_success);
         atomic_store(&s_rom_menu_ready, false);
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
         s_game_running = false;
-        atomic_store(&s_rom_list_offset, 0);
         emu_cmd_t stale_cmd;
         while (xQueueReceive(s_emu_cmd_queue, &stale_cmd, 0) == pdTRUE) {
         }
         xQueueReset(s_rom_queue);
-        update_status_detail("STARTING", "SCANNING ROMS", ROM_DIR);
-        size_t rom_count = scan_roms();
-        draw_rom_menu(rom_count);
-        xQueueReset(s_rom_queue);
-        atomic_store(&s_rom_menu_ready, true);
-
+        if (reuse_rom_list) {
+            atomic_store(&s_rom_menu_ready, true);
+            draw_rom_menu(false);
+        } else {
+            atomic_store(&s_rom_scan_done, false);
+            atomic_store(&s_rom_scan_success, false);
+            atomic_store(&s_rom_scan_retry, false);
+            atomic_store(&s_rom_list_offset, 0);
+            ui_lock();
+            atomic_store(&s_rom_count, 0);
+            ui_unlock();
+            update_status_detail("STARTING", "LOADING ROM INDEX", ROM_DIR);
+            if (xTaskCreatePinnedToCore(rom_scan_task, "romscan", ROM_SCAN_TASK_STACK, NULL,
+                                        ROM_SCAN_TASK_PRIORITY, NULL, ROM_SCAN_TASK_CORE) != pdPASS) {
+                ESP_LOGW(TAG, "Could not create ROM scan task; scanning synchronously");
+                run_rom_scan();
+            }
+        }
         char rom_path[ROM_PATH_MAX];
-        if (xQueueReceive(s_rom_queue, rom_path, portMAX_DELAY) != pdTRUE) {
-            atomic_store(&s_rom_menu_ready, false);
-            update_status("ROM selection failed");
-            continue;
+        while (true) {
+            // If the scan failed, wait for a retry request instead of blocking forever.
+            if (atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+                if (atomic_exchange(&s_rom_scan_retry, false)) {
+                    atomic_store(&s_rom_menu_ready, false);
+                    atomic_store(&s_rom_scan_done, false);
+                    atomic_store(&s_rom_scan_success, false);
+                    atomic_store(&s_rom_list_initialized, false);
+                    atomic_store(&s_rom_list_offset, 0);
+                    ui_lock();
+                    atomic_store(&s_rom_count, 0);
+                    ui_unlock();
+                    update_status_detail("STARTING", "LOADING ROM INDEX", ROM_DIR);
+                    if (xTaskCreatePinnedToCore(rom_scan_task, "romscan", ROM_SCAN_TASK_STACK, NULL,
+                                                ROM_SCAN_TASK_PRIORITY, NULL, ROM_SCAN_TASK_CORE) != pdPASS) {
+                        ESP_LOGW(TAG, "Could not create ROM scan task; scanning synchronously");
+                        run_rom_scan();
+                    }
+                    // Let the scan progress redraw the menu.
+                }
+                vTaskDelay(pdMS_TO_TICKS(20));
+                continue;
+            }
+
+            if (xQueueReceive(s_rom_queue, rom_path, pdMS_TO_TICKS(50)) == pdTRUE) {
+                break;
+            }
+        }
+        // Do not load or run a game while the background scan/cache write is active.
+        while (!atomic_load(&s_rom_scan_done)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
         atomic_store(&s_rom_menu_ready, false);
 
+        ui_lock();
         clear_screen(RGB565(8, 12, 16));
+        ui_unlock();
         ESP_LOGI(TAG, "Loading ROM: %s", path_basename(rom_path));
         make_state_path(rom_path, s_state_path, sizeof(s_state_path));
         atomic_store(&s_state_slot, 0);
@@ -2675,11 +3276,11 @@ static void emu_task(void *arg)
             audio_codec_set_enabled(true);
         }
 
-        // Optional: real GBA BIOS at /sdcard/gba_bios.bin (16 KiB). Falls back
+        // Optional: real GBA BIOS at /sdcard/bios/gba_bios.bin (16 KiB). Falls back
         // to mGBA's HLE BIOS if missing — most games run fine on HLE, but
         // some (e.g. RNG-sensitive Pokemon sequences) behave more accurately
         // with the real BIOS and avoid `Stub opcode` warnings.
-        struct VFile *bios_vf = VFileOpen(ROM_DIR "/gba_bios.bin", O_RDONLY);
+        struct VFile *bios_vf = VFileOpen(BIOS_PATH, O_RDONLY);
         if (bios_vf) {
             if (core->loadBIOS && core->loadBIOS(core, bios_vf, 0)) {
                 ESP_LOGI(TAG, "Real GBA BIOS loaded");
@@ -2688,7 +3289,7 @@ static void emu_task(void *arg)
                 bios_vf->close(bios_vf);
             }
         } else {
-            ESP_LOGI(TAG, "No /sdcard/gba_bios.bin; using HLE BIOS");
+            ESP_LOGI(TAG, "No " BIOS_PATH "; using HLE BIOS");
         }
 
         struct VFile *rom = load_rom_vfile(rom_path);
@@ -3006,7 +3607,6 @@ static void emu_task(void *arg)
         atomic_store(&s_rom_menu_ready, false);
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
-        atomic_store(&s_rom_list_offset, 0);
         audio_codec_set_enabled(false);
         clear_audio_queue();
         core->deinit(core);
@@ -3016,6 +3616,9 @@ static void emu_task(void *arg)
 
 void app_main(void)
 {
+    atomic_store(&s_rom_scan_done, true);
+    atomic_store(&s_rom_scan_success, false);
+    atomic_store(&s_rom_scan_retry, false);
     atomic_store(&s_audio_volume, 80);
     atomic_store(&s_audio_source_rate, AUDIO_CORE_SAMPLE_RATE);
     atomic_store(&s_audio_paused, false);
