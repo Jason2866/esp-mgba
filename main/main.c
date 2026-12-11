@@ -58,8 +58,10 @@
 #define AUTO_FRAMESKIP     1
 #define AUTO_FSKIP_DOWN_FPS 57.0f
 #define AUTO_FSKIP_UP_FPS   59.5f
-#define ROM_DIR            "/sdcard"
-#define SETTINGS_PATH      ROM_DIR "/esp-mgba.cfg"
+#define SD_CARD_ROOT       "/sdcard"
+#define ROM_DIR            SD_CARD_ROOT "/roms/gba"
+#define BIOS_PATH          SD_CARD_ROOT "/bios/gba_bios.bin"
+#define SETTINGS_PATH      SD_CARD_ROOT "/esp-mgba.cfg"
 #define ROM_PATH_MAX       256
 #define ROM_LIST_MAX       64
 #define ROM_VISIBLE_MAX    8
@@ -2706,11 +2708,11 @@ static void emu_task(void *arg)
             audio_codec_set_enabled(true);
         }
 
-        // Optional: real GBA BIOS at /sdcard/gba_bios.bin (16 KiB). Falls back
+        // Optional: real GBA BIOS at /sdcard/bios/gba_bios.bin (16 KiB). Falls back
         // to mGBA's HLE BIOS if missing — most games run fine on HLE, but
         // some (e.g. RNG-sensitive Pokemon sequences) behave more accurately
         // with the real BIOS and avoid `Stub opcode` warnings.
-        struct VFile *bios_vf = VFileOpen(ROM_DIR "/gba_bios.bin", O_RDONLY);
+        struct VFile *bios_vf = VFileOpen(BIOS_PATH, O_RDONLY);
         if (bios_vf) {
             if (core->loadBIOS && core->loadBIOS(core, bios_vf, 0)) {
                 ESP_LOGI(TAG, "Real GBA BIOS loaded");
@@ -2719,7 +2721,7 @@ static void emu_task(void *arg)
                 bios_vf->close(bios_vf);
             }
         } else {
-            ESP_LOGI(TAG, "No /sdcard/gba_bios.bin; using HLE BIOS");
+            ESP_LOGI(TAG, "No " BIOS_PATH "; using HLE BIOS");
         }
 
         struct VFile *rom = load_rom_vfile(rom_path);

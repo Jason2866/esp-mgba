@@ -17,11 +17,10 @@ The project trims mGBA down to the GBA core and includes ESP32-S31-specific adap
 ## Features
 
 - GBA ROM playback.
-- Automatically scans the SD card root directory for `.gba` and `.zip` files.
-- `.zip` files are automatically extracted; the contained `.gba` ROM is loaded directly.
-- Battery save support, stored as `/sdcard/<ROM filename>.sav`.
-- 5 save state slots, stored as `/sdcard/<ROM filename>.ss0` through `.ss4`.
-- Optional GBA BIOS file: `/sdcard/gba_bios.bin`.
+- Automatically scans `/roms/gba` on the SD card for `.gba` files and `.zip` archives containing one `.gba` ROM.
+- `.zip` ROMs are automatically extracted; the contained `.gba` ROM is loaded directly.
+- Battery saves and save states are stored alongside each ROM in `/roms/gba`.
+- Optional GBA BIOS file: `/bios/gba_bios.bin`.
 - USB Host gamepad support (PS5 DualSense / DualSense Edge, DualShock 4, generic USB HID gamepads, and wired XInput controllers).
 - Runtime options: 1x/2x display scaling, linear/nearest-neighbor filter, audio toggle, volume control, fast-forward, frame skip, FPS display.
 - Settings are saved to `/sdcard/esp-mgba.cfg`.
@@ -84,28 +83,28 @@ Do not manually edit `managed_components/espressif__esp_board_manager/boards/esp
 
 ## SD Card Files
 
-Place ROMs in the SD card root directory:
+Place GBA ROMs in the `/roms/gba` directory on the SD card. Use `.gba` files or `.zip` archives containing exactly one `.gba` ROM:
 
 ```text
-/sdcard/game.gba
-/sdcard/game.zip
+/sdcard/roms/gba/game.gba
+/sdcard/roms/gba/game.zip
 ```
 
 Optional BIOS:
 
 ```text
-/sdcard/gba_bios.bin
+/sdcard/bios/gba_bios.bin
 ```
 
 Generated automatically at runtime:
 
 ```text
-/sdcard/<ROM filename>.sav      Battery save
-/sdcard/<ROM filename>.ss0      Save state slot S1
-/sdcard/<ROM filename>.ss1      Save state slot S2
-/sdcard/<ROM filename>.ss2      Save state slot S3
-/sdcard/<ROM filename>.ss3      Save state slot S4
-/sdcard/<ROM filename>.ss4      Save state slot S5
+/sdcard/roms/gba/<ROM filename>.sav      Battery save
+/sdcard/roms/gba/<ROM filename>.ss0      Save state slot S1
+/sdcard/roms/gba/<ROM filename>.ss1      Save state slot S2
+/sdcard/roms/gba/<ROM filename>.ss2      Save state slot S3
+/sdcard/roms/gba/<ROM filename>.ss3      Save state slot S4
+/sdcard/roms/gba/<ROM filename>.ss4      Save state slot S5
 /sdcard/esp-mgba.cfg            Emulator settings
 ```
 
@@ -200,7 +199,7 @@ game_scale=2
 
 ## Notes
 
-- The ROM selection screen only scans the SD card root directory for `.gba` and `.zip` files.
-- `.zip` archives must contain a `.gba` file.
+- The ROM selection screen only scans `/roms/gba` on the SD card for `.gba` and `.zip` files.
+- Each `.zip` archive should contain exactly one `.gba` ROM.
 - Larger ROMs are loaded fully into PSRAM when possible; a paged ROM cache is used when memory is insufficient.
-- Without `gba_bios.bin`, the emulator still runs most games, but some games or the BIOS intro behavior may differ.
+- Without `/bios/gba_bios.bin`, the emulator still runs most games, but some games or the BIOS intro behavior may differ.
