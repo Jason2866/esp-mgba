@@ -741,7 +741,7 @@ static void draw_menu_button(const menu_button_t *btn)
     } else if (btn->cmd == EMU_CMD_CYCLE_SCALE) {
         uint8_t scale = atomic_load(&s_game_scale);
         if (scale >= MAX_GBA_SCALE) {
-            snprintf(state_label, sizeof(state_label), "SCALE FULL");
+            snprintf(state_label, sizeof(state_label), "FULL");
         } else {
             snprintf(state_label, sizeof(state_label), "SCALE %ux", (unsigned)scale);
         }
