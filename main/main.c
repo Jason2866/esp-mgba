@@ -3115,7 +3115,6 @@ static void emu_task(void *arg)
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
         s_game_running = false;
-        atomic_store(&s_rom_list_offset, 0);
         emu_cmd_t stale_cmd;
         while (xQueueReceive(s_emu_cmd_queue, &stale_cmd, 0) == pdTRUE) {
         }
@@ -3125,6 +3124,7 @@ static void emu_task(void *arg)
             draw_rom_menu(false);
         } else {
             atomic_store(&s_rom_scan_done, false);
+            atomic_store(&s_rom_list_offset, 0);
             ui_lock();
             atomic_store(&s_rom_count, 0);
             ui_unlock();
@@ -3521,7 +3521,6 @@ static void emu_task(void *arg)
         atomic_store(&s_rom_menu_ready, false);
         atomic_store(&s_ui_mode, UI_MODE_ROM_SELECT);
         atomic_store(&s_keys, 0);
-        atomic_store(&s_rom_list_offset, 0);
         audio_codec_set_enabled(false);
         clear_audio_queue();
         core->deinit(core);
