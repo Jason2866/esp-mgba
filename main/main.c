@@ -1735,6 +1735,7 @@ static void draw_rom_scan_progress(size_t count, int64_t *last_redraw_us)
     int64_t now_us = esp_timer_get_time();
     if (count == 1 || ((count - 1) % ROM_VISIBLE_MAX) == 0 ||
             now_us - *last_redraw_us >= ROM_SCAN_REDRAW_INTERVAL_US) {
+        atomic_store(&s_rom_menu_ready, true);
         draw_rom_menu_if_visible(true);
         *last_redraw_us = now_us;
     }
@@ -1842,6 +1843,7 @@ static bool load_rom_cache(bool *refresh_marker)
     bool marker_changed = directory_modified <= 0 ||
                           header.directory_modified != directory_modified ||
                           header.directory_size != directory_size;
+    bool validate_file_metadata = marker_changed && directory_modified > 0;
     if (marker_changed) {
         rom_name_fingerprint_t names;
         if (!rom_directory_fingerprint(&names) || names.count != header.count ||
@@ -1851,7 +1853,6 @@ static bool load_rom_cache(bool *refresh_marker)
     }
 
     reset_rom_list();
-    int64_t last_redraw_us = 0;
     for (uint32_t i = 0; i < header.count; ++i) {
         rom_cache_entry_t cached;
         if (fread(&cached, sizeof(cached), 1, file) != 1 ||
@@ -1866,10 +1867,11 @@ static bool load_rom_cache(bool *refresh_marker)
             goto invalid;
         }
 
-        size_t size = 0;
-        int64_t modified = 0;
-        if (!file_metadata(cached.path, &size, &modified) ||
-                size != (size_t)cached.size || modified != cached.modified) {
+        size_t size = (size_t)cached.size;
+        int64_t modified = cached.modified;
+        if (validate_file_metadata &&
+                (!file_metadata(cached.path, &size, &modified) ||
+                 size != (size_t)cached.size || modified != cached.modified)) {
             goto invalid;
         }
 
@@ -1877,7 +1879,6 @@ static bool load_rom_cache(bool *refresh_marker)
         if (!append_rom(cached.path, size, modified, &count)) {
             goto invalid;
         }
-        draw_rom_scan_progress(count, &last_redraw_us);
     }
 
     int64_t marker_after = 0;
@@ -2083,8 +2084,10 @@ static void run_rom_scan(void)
         }
     }
     if (!cache_loaded) {
+        ESP_LOGI(TAG, "ROM index cache missing or invalid; performing full scan");
         scan_roms();
     }
+    atomic_store(&s_rom_menu_ready, true);
     draw_rom_menu_if_visible(false);
     atomic_store(&s_rom_list_initialized, true);
     atomic_store(&s_rom_scan_done, true);
@@ -3116,16 +3119,15 @@ static void emu_task(void *arg)
         while (xQueueReceive(s_emu_cmd_queue, &stale_cmd, 0) == pdTRUE) {
         }
         xQueueReset(s_rom_queue);
-        atomic_store(&s_rom_menu_ready, true);
         if (reuse_rom_list) {
+            atomic_store(&s_rom_menu_ready, true);
             draw_rom_menu(false);
         } else {
             atomic_store(&s_rom_scan_done, false);
             ui_lock();
             atomic_store(&s_rom_count, 0);
             ui_unlock();
-            update_status_detail("STARTING", "SCANNING ROMS", ROM_DIR);
-            draw_rom_menu(true);
+            update_status_detail("STARTING", "LOADING ROM INDEX", ROM_DIR);
             if (xTaskCreatePinnedToCore(rom_scan_task, "romscan", ROM_SCAN_TASK_STACK, NULL,
                                         ROM_SCAN_TASK_PRIORITY, NULL, ROM_SCAN_TASK_CORE) != pdPASS) {
                 ESP_LOGW(TAG, "Could not create ROM scan task; scanning synchronously");
