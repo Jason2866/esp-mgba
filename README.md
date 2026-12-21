@@ -40,13 +40,9 @@ Default configuration:
 
 This project builds with [pioarduino](https://github.com/pioarduino/platform-espressif32). No manual ESP-IDF installation is required.
 
-First, initialize the mGBA submodule:
+The mGBA sources (the ESP32 port) are vendored in `main/thirdparty/mgba`, so no submodule setup is needed.
 
-```sh
-git submodule update --init --recursive
-```
-
-Then build and flash with PIO:
+Build and flash with PIO:
 
 ```sh
 pio run                        # build only
