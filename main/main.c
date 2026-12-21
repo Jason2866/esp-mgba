@@ -43,6 +43,7 @@
 #include <mgba/internal/gba/input.h>
 
 #include "rom_cache.h"
+#include "profiler.h"
 #include "usb_gamepad.h"
 
 #include "miniz.h"
@@ -3800,6 +3801,7 @@ static void emu_task(void *arg)
                 core->setKeys(core, keys);
                 last_emu_keys = keys;
             }
+            profiler_poll();
             int64_t run_start_us = esp_timer_get_time();
             core->runFrame(core);
             perf_run_us += esp_timer_get_time() - run_start_us;
@@ -3916,6 +3918,42 @@ static void emu_task(void *arg)
     }
 }
 
+typedef struct {
+    esp_err_t (*fn)(void);
+    esp_err_t ret;
+    SemaphoreHandle_t done;
+} core1_call_t;
+
+static void core1_call_task(void *arg)
+{
+    core1_call_t *call = (core1_call_t *)arg;
+    call->ret = call->fn();
+    xSemaphoreGive(call->done);
+    vTaskDelete(NULL);
+}
+
+// Runs a driver setup on core 1 and waits for it: ESP-IDF allocates a driver's
+// interrupt on the core that installs it, and core 0 belongs to the emulator.
+static esp_err_t run_on_core1(esp_err_t (*fn)(void))
+{
+    core1_call_t call = { .fn = fn, .ret = ESP_FAIL, .done = xSemaphoreCreateBinary() };
+    if (!call.done) {
+        return fn();
+    }
+    if (xTaskCreatePinnedToCore(core1_call_task, "core1_init", 8192, &call, 5, NULL, 1) != pdPASS) {
+        vSemaphoreDelete(call.done);
+        return fn();
+    }
+    xSemaphoreTake(call.done, portMAX_DELAY);
+    vSemaphoreDelete(call.done);
+    return call.ret;
+}
+
+static esp_err_t usb_gamepad_init_esp_err(void)
+{
+    return usb_gamepad_init() ? ESP_OK : ESP_FAIL;
+}
+
 void app_main(void)
 {
     atomic_store(&s_rom_scan_done, true);
@@ -3994,13 +4032,14 @@ void app_main(void)
     s_render_framebuffer = s_framebuffers[0];
     log_memory_usage();
 
-    esp_err_t ret = init_board_display_touch();
+    // Board manager (display, touch, audio codec), USB: their interrupts on core 1.
+    esp_err_t ret = run_on_core1(init_board_display_touch);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Display/touch initialization failed: %s", esp_err_to_name(ret));
         return;
     }
     update_status_detail("STARTING", "DISPLAY READY", "");
-    ret = init_board_audio();
+    ret = run_on_core1(init_board_audio);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Audio codec disabled: %s", esp_err_to_name(ret));
         s_audio_codec = NULL;
@@ -4040,7 +4079,8 @@ void app_main(void)
         return;
     }
 
-    if (!usb_gamepad_init()) {
+    profiler_console_start();
+    if (run_on_core1(usb_gamepad_init_esp_err) != ESP_OK) {
         ESP_LOGW(TAG, "USB gamepad host init failed; touch controls remain active");
     }
 }

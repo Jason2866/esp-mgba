@@ -580,7 +580,7 @@ MGBA_HOT void GBAIOWrite(struct GBA* gba, uint32_t address, uint16_t value) {
 	gba->memory.io[address >> 1] = value;
 }
 
-void GBAIOWrite8(struct GBA* gba, uint32_t address, uint8_t value) {
+MGBA_HOT void GBAIOWrite8(struct GBA* gba, uint32_t address, uint8_t value) {
 	if (address >= GBA_REG_DEBUG_STRING && address - GBA_REG_DEBUG_STRING < sizeof(gba->debugString)) {
 		gba->debugString[address - GBA_REG_DEBUG_STRING] = value;
 		return;
@@ -680,7 +680,7 @@ void GBAIOWrite8(struct GBA* gba, uint32_t address, uint8_t value) {
 	}
 }
 
-void GBAIOWrite32(struct GBA* gba, uint32_t address, uint32_t value) {
+MGBA_HOT void GBAIOWrite32(struct GBA* gba, uint32_t address, uint32_t value) {
 	switch (address) {
 	// Wave RAM can be written and read even if the audio hardware is disabled.
 	// However, it is not possible to switch between the two banks because it
