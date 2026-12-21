@@ -473,7 +473,15 @@ static void draw_text(int x, int y, const char *text, uint16_t color, int scale,
     int cursor = x;
     int step = (FONT_W + 1) * scale;
     while (*text && cursor + FONT_W * scale <= x + max_px) {
-        draw_char(cursor, y, *text++, color, scale);
+        unsigned char ch = (unsigned char)*text++;
+        if (ch >= 0x80) {
+            // UTF-8 (file names): one placeholder per character, not per byte.
+            while (((unsigned char)*text & 0xC0) == 0x80) {
+                ++text;
+            }
+            ch = '?';
+        }
+        draw_char(cursor, y, (char)ch, color, scale);
         cursor += step;
     }
 }
@@ -2110,10 +2118,13 @@ static bool scan_roms(void)
 
         char path[ROM_PATH_MAX];
         int written = snprintf(path, sizeof(path), ROM_DIR "/%s", entry->d_name);
-        if (written > 0 && (size_t)written < sizeof(path)) {
+        if (written <= 0 || (size_t)written >= sizeof(path)) {
+            ESP_LOGW(TAG, "Skipping ROM, path too long: %s", entry->d_name);
+        } else {
             size_t size = 0;
             int64_t modified = 0;
             if (!file_metadata(path, &size, &modified)) {
+                ESP_LOGW(TAG, "Skipping ROM, cannot stat: %s", path);
                 continue;
             }
             size_t count = 0;

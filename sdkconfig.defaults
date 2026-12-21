@@ -54,3 +54,8 @@ CONFIG_CODEC_AW88298_SUPPORT=n
 CONFIG_CODEC_ES8374_SUPPORT=n
 CONFIG_CODEC_ES8388_SUPPORT=n
 CONFIG_CODEC_TAS5805M_SUPPORT=n
+
+# File names as UTF-8: with the ANSI/OEM API and code page 437, names with
+# characters outside CP437 come back from readdir() with '?' and cannot be
+# opened, so those ROMs were missing from the list.
+CONFIG_FATFS_API_ENCODING_UTF_8=y
