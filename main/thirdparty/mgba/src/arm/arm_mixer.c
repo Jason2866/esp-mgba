@@ -43,7 +43,6 @@ _Static_assert(offsetof(struct ARMCore, nextEvent) == CPU_NEXT_EVENT, "cpu layou
 extern uint32_t ARMMixerNative(struct ARMMixerCtx* ctx, uint32_t enterAt38);
 
 bool g_arm_mixer_native = true;
-uint8_t g_arm_mixer_hint;
 
 // The assembly skips its fast IWRAM store where a block cache marked a page
 // as holding code (one bit per 64 bytes). Without a block cache no page is.
@@ -77,7 +76,7 @@ static const uint32_t s_loop[ARM_MIXER_BYTES / 4] = {
 #define AFTER_LOOP 0x58 // from the start of the loop
 #define SAMPLE_END (-0x7C)
 
-unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset) {
+IRAM_ATTR unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset) {
 	if (!g_arm_mixer_native) {
 		return ARM_MIXER_NONE;
 	}
@@ -217,26 +216,9 @@ IRAM_ATTR void ARMMixerRun(struct ARMCore* cpu, unsigned at) {
 			pc = loop + AFTER_LOOP;
 			break;
 	}
-	// Same region and mode as before, so the fetch mapping still holds. The
-	// interpreter expects the next two words prefetched, PC one word ahead.
+	// Same region and mode as before, so the fetch mapping still holds;
+	// ARMNativeTryRun() refills the prefetch.
 	cpu->gprs[ARM_PC] = (int32_t)(pc + WORD_SIZE_ARM);
-	LOAD_32(cpu->prefetch[0], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
-	LOAD_32(cpu->prefetch[1], (pc + WORD_SIZE_ARM) & cpu->memory.activeMask, cpu->memory.activeRegion);
-}
-
-IRAM_ATTR void ARMMixerTryRun(struct ARMCore* cpu) {
-	if (cpu->executionMode != MODE_ARM || cpu->cycles >= cpu->nextEvent) {
-		return;
-	}
-	uint32_t addr = (uint32_t)cpu->gprs[ARM_PC] - WORD_SIZE_ARM;
-	if ((addr >> 24) != GBA_REGION_IWRAM) {
-		return;
-	}
-	struct GBA* gba = (struct GBA*)cpu->master;
-	unsigned at = ARMMixerFind(gba->memory.iwram, addr & (GBA_SIZE_IWRAM - 1));
-	if (at != ARM_MIXER_NONE) {
-		ARMMixerRun(cpu, at);
-	}
 }
 
 #endif

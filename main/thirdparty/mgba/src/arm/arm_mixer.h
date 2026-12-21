@@ -1,8 +1,7 @@
 /* Copyright (c) 2026
  * Native RISC-V version of the MP2K sound mixer's sample loop, the hottest
  * code of many GBA games, from Adafruit Retro Metro. The interpreter runs it
- * wherever the guest's IWRAM holds exactly that loop: an ARM branch into the
- * loop sets a hint, the run loop checks it after the instruction.
+ * wherever the guest's IWRAM holds exactly that loop (see arm_native.h).
  * -DMGBA_NO_NATIVE_MIXER leaves it out.
  */
 #ifndef ARM_MIXER_H
@@ -42,6 +41,10 @@
 
 #define ARM_MIXER_BYTES (22u * 4u)
 
+// The loop's first two words: a branch to one of them may enter it.
+#define ARM_MIXER_WORD0 0xE5956000u
+#define ARM_MIXER_WORD1 0xE009019Eu
+
 struct ARMCore;
 
 enum { ARM_MIXER_NONE, ARM_MIXER_AT_34, ARM_MIXER_AT_38 };
@@ -53,42 +56,15 @@ extern "C" {
 // For comparisons: off means the interpreter.
 extern bool g_arm_mixer_native;
 
-// Set by the ARM B instruction when its target holds the loop's first or
-// second word; only a hint, ARMMixerTryRun() checks everything again.
-extern uint8_t g_arm_mixer_hint;
-
 // Is the code at `offset` in IWRAM the loop, entered at one of its two branch targets?
 unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset);
 
 // Runs it from there until an event is due or the loop is left.
 void ARMMixerRun(struct ARMCore* cpu, unsigned at);
 
-// At an instruction boundary in ARM mode: runs the native loop if the next
-// instruction is its start (or its second instruction) and no event is due.
-void ARMMixerTryRun(struct ARMCore* cpu);
-
 #ifdef __cplusplus
 }
 #endif
 
 #endif
-#endif
-
-#ifdef MGBA_NATIVE_MIXER
-#define ARM_MIXER_BRANCH_HINT(CPU, OFFSET) \
-	do { \
-		if ((OFFSET) < 0 && ((CPU)->prefetch[0] == 0xE5956000u || (CPU)->prefetch[0] == 0xE009019Eu)) { \
-			g_arm_mixer_hint = 1; \
-		} \
-	} while (0)
-#define ARM_MIXER_CHECK(CPU) \
-	do { \
-		if (__builtin_expect(g_arm_mixer_hint, 0)) { \
-			g_arm_mixer_hint = 0; \
-			ARMMixerTryRun(CPU); \
-		} \
-	} while (0)
-#else
-#define ARM_MIXER_BRANCH_HINT(CPU, OFFSET) ((void)0)
-#define ARM_MIXER_CHECK(CPU) ((void)0)
 #endif

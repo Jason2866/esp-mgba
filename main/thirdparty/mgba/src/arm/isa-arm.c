@@ -8,7 +8,7 @@
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/arm/emitter-arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
-#include "arm_mixer.h"
+#include "arm_native.h"
 
 #ifdef MGBA_STANDALONE
 #include <esp_attr.h>
@@ -644,7 +644,7 @@ DEFINE_INSTRUCTION_ARM(B,
 	offset >>= 6;
 	cpu->gprs[ARM_PC] += offset;
 	currentCycles += ARMWritePC(cpu);
-	ARM_MIXER_BRANCH_HINT(cpu, offset);)
+	ARM_NATIVE_BRANCH_HINT(cpu, offset);)
 
 DEFINE_INSTRUCTION_ARM(BL,
 	int32_t immediate = (opcode & 0x00FFFFFF) << 8;
