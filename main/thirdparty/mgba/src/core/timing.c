@@ -5,6 +5,13 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/core/timing.h>
 
+#ifdef MGBA_STANDALONE
+#include <esp_attr.h>
+#define MGBA_HOT IRAM_ATTR
+#else
+#define MGBA_HOT
+#endif
+
 void mTimingInit(struct mTiming* timing, int32_t* relativeCycles, int32_t* nextEvent) {
 	timing->root = NULL;
 	timing->reroot = NULL;
@@ -25,7 +32,7 @@ void mTimingClear(struct mTiming* timing) {
 	timing->masterCycles = 0;
 }
 
-void mTimingInterrupt(struct mTiming* timing) {
+MGBA_HOT void mTimingInterrupt(struct mTiming* timing) {
 	if (!timing->root) {
 		return;
 	}
@@ -33,7 +40,7 @@ void mTimingInterrupt(struct mTiming* timing) {
 	timing->root = NULL;
 }
 
-void mTimingSchedule(struct mTiming* timing, struct mTimingEvent* event, int32_t when) {
+MGBA_HOT void mTimingSchedule(struct mTiming* timing, struct mTimingEvent* event, int32_t when) {
 	int32_t nextEvent = when + *timing->relativeCycles;
 	event->when = nextEvent + timing->masterCycles;
 	if (nextEvent < *timing->nextEvent) {
@@ -62,11 +69,11 @@ void mTimingSchedule(struct mTiming* timing, struct mTimingEvent* event, int32_t
 	*previous = event;
 }
 
-void mTimingScheduleAbsolute(struct mTiming* timing, struct mTimingEvent* event, int32_t when) {
+MGBA_HOT void mTimingScheduleAbsolute(struct mTiming* timing, struct mTimingEvent* event, int32_t when) {
 	mTimingSchedule(timing, event, when - mTimingCurrentTime(timing));
 }
 
-void mTimingDeschedule(struct mTiming* timing, struct mTimingEvent* event) {
+MGBA_HOT void mTimingDeschedule(struct mTiming* timing, struct mTimingEvent* event) {
 	struct mTimingEvent** previous;
 	struct mTimingEvent* next;
 	if (timing->reroot) {
@@ -87,7 +94,7 @@ void mTimingDeschedule(struct mTiming* timing, struct mTimingEvent* event) {
 	}
 }
 
-bool mTimingIsScheduled(const struct mTiming* timing, const struct mTimingEvent* event) {
+MGBA_HOT bool mTimingIsScheduled(const struct mTiming* timing, const struct mTimingEvent* event) {
 	const struct mTimingEvent* next = timing->root;
 	if (!next) {
 		next = timing->reroot;
@@ -101,7 +108,7 @@ bool mTimingIsScheduled(const struct mTiming* timing, const struct mTimingEvent*
 	return false;
 }
 
-int32_t mTimingTick(struct mTiming* timing, int32_t cycles) {
+MGBA_HOT int32_t mTimingTick(struct mTiming* timing, int32_t cycles) {
 	timing->masterCycles += cycles;
 #ifdef ENABLE_DEBUGGERS
 	timing->globalCycles += cycles;
@@ -124,15 +131,15 @@ int32_t mTimingTick(struct mTiming* timing, int32_t cycles) {
 	return *timing->nextEvent;
 }
 
-int32_t mTimingCurrentTime(const struct mTiming* timing) {
+MGBA_HOT int32_t mTimingCurrentTime(const struct mTiming* timing) {
 	return timing->masterCycles + *timing->relativeCycles;
 }
 
-uint64_t mTimingGlobalTime(const struct mTiming* timing) {
+MGBA_HOT uint64_t mTimingGlobalTime(const struct mTiming* timing) {
 	return timing->globalCycles + *timing->relativeCycles;
 }
 
-int32_t mTimingNextEvent(struct mTiming* timing) {
+MGBA_HOT int32_t mTimingNextEvent(struct mTiming* timing) {
 	struct mTimingEvent* next = timing->root;
 	if (!next) {
 		return INT_MAX;
@@ -140,6 +147,6 @@ int32_t mTimingNextEvent(struct mTiming* timing) {
 	return next->when - timing->masterCycles - *timing->relativeCycles;
 }
 
-int32_t mTimingUntil(const struct mTiming* timing, const struct mTimingEvent* event) {
+MGBA_HOT int32_t mTimingUntil(const struct mTiming* timing, const struct mTimingEvent* event) {
 	return event->when - timing->masterCycles - *timing->relativeCycles;
 }

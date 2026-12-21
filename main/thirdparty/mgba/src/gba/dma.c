@@ -56,18 +56,18 @@ void GBADMAReset(struct GBA* gba) {
 	gba->memory.dma[3].count = 0x10000;
 	gba->memory.activeDMA = -1;
 }
-static bool _isValidDMASAD(int dma, uint32_t address) {
+MGBA_HOT static bool _isValidDMASAD(int dma, uint32_t address) {
 	if (dma == 0 && address >= GBA_BASE_ROM0 && address < GBA_BASE_SRAM) {
 		return false;
 	}
 	return address >= GBA_BASE_EWRAM;
 }
 
-static bool _isValidDMADAD(int dma, uint32_t address) {
+MGBA_HOT static bool _isValidDMADAD(int dma, uint32_t address) {
 	return dma == 3 || address < GBA_BASE_ROM0;
 }
 
-uint32_t GBADMAWriteSAD(struct GBA* gba, int dma, uint32_t address) {
+MGBA_HOT uint32_t GBADMAWriteSAD(struct GBA* gba, int dma, uint32_t address) {
 	struct GBAMemory* memory = &gba->memory;
 	if (!_isValidDMASAD(dma, address)) {
 		mLOG(GBA_DMA, GAME_ERROR, "Invalid DMA source address: 0x%08X", address);
@@ -76,7 +76,7 @@ uint32_t GBADMAWriteSAD(struct GBA* gba, int dma, uint32_t address) {
 	return memory->dma[dma].source;
 }
 
-uint32_t GBADMAWriteDAD(struct GBA* gba, int dma, uint32_t address) {
+MGBA_HOT uint32_t GBADMAWriteDAD(struct GBA* gba, int dma, uint32_t address) {
 	struct GBAMemory* memory = &gba->memory;
 	if (!_isValidDMADAD(dma, address)) {
 		mLOG(GBA_DMA, GAME_ERROR, "Invalid DMA destination address: 0x%08X", address);
@@ -85,7 +85,7 @@ uint32_t GBADMAWriteDAD(struct GBA* gba, int dma, uint32_t address) {
 	return memory->dma[dma].dest;
 }
 
-void GBADMAReload(struct GBA* gba, int dma) {
+MGBA_HOT void GBADMAReload(struct GBA* gba, int dma) {
 	struct GBAMemory* memory = &gba->memory;
 	memory->dma[dma].count = memory->io[(GBA_REG_DMA0CNT_LO + dma * (GBA_REG_DMA1CNT_LO - GBA_REG_DMA0CNT_LO)) >> 1];
 	if (dma == 3) {
@@ -100,7 +100,7 @@ void GBADMAReload(struct GBA* gba, int dma) {
 	}
 }
 
-uint16_t GBADMAWriteCNT_HI(struct GBA* gba, int dma, uint16_t control) {
+MGBA_HOT uint16_t GBADMAWriteCNT_HI(struct GBA* gba, int dma, uint16_t control) {
 	struct GBAMemory* memory = &gba->memory;
 	struct GBADMA* currentDma = &memory->dma[dma];
 	int wasEnabled = GBADMARegisterIsEnable(currentDma->reg);
@@ -263,6 +263,67 @@ MGBA_HOT void GBADMAUpdate(struct GBA* gba) {
 	}
 }
 
+// Memory that has no say in timing: loads and stores there can't start,
+// stop or delay anything, whenever they happen. Not I/O (registers), not the
+// regions cartridges put EEPROM and SRAM in.
+static inline bool _isPlainSource(uint32_t region) {
+	return region == GBA_REGION_EWRAM || region == GBA_REGION_IWRAM ||
+	       (region >= GBA_REGION_PALETTE_RAM && region < GBA_REGION_ROM2);
+}
+
+static inline bool _isPlainDest(uint32_t region) {
+	return region == GBA_REGION_EWRAM || region == GBA_REGION_IWRAM ||
+	       (region >= GBA_REGION_PALETTE_RAM && region <= GBA_REGION_OAM);
+}
+
+// Transfers the units that would each have been the next timing event anyway:
+// up to the one that no longer comes before any other event, and not across a
+// region boundary. The caller has made sure that no other channel is waiting.
+// The last unit of a round leaves nextCount 0, as in GBADMAService().
+static MGBA_HOT void _serviceBatch(struct GBA* gba, struct GBADMA* info) {
+	struct ARMCore* cpu = gba->cpu;
+	uint32_t width = 2 << GBADMARegisterGetWidth(info->reg);
+	uint32_t source = info->nextSource;
+	uint32_t dest = info->nextDest;
+	uint32_t sourceRegion = source >> BASE_OFFSET;
+	uint32_t destRegion = dest >> BASE_OFFSET;
+	if (!_isPlainSource(sourceRegion) || !_isPlainDest(destRegion) || gba->timing.reroot) {
+		return;
+	}
+	const struct mTimingEvent* other = gba->timing.root;
+	uint32_t when = info->when;
+	uint32_t latch = info->latch;
+	int32_t count = info->nextCount;
+	int32_t cycles = 2 + info->cycles;
+
+	while (count > 0 && (!other || (int32_t)(when - other->when) < 0)) {
+		uint32_t nextSource = source + info->sourceOffset;
+		uint32_t nextDest = dest + info->destOffset;
+		if (UNLIKELY(nextSource >> BASE_OFFSET != sourceRegion || nextDest >> BASE_OFFSET != destRegion)) {
+			break;
+		}
+		if (width == 4) {
+			latch = cpu->memory.load32(cpu, source, 0);
+			cpu->memory.store32(cpu, dest, latch, 0);
+			gba->bus = latch;
+		} else {
+			latch = cpu->memory.load16(cpu, source, 0);
+			latch |= latch << 16;
+			cpu->memory.store16(cpu, dest, latch >> (8 * (dest & 2)), 0);
+			gba->bus = latch;
+		}
+		source = nextSource;
+		dest = nextDest;
+		when += cycles;
+		--count;
+	}
+	info->nextSource = source;
+	info->nextDest = dest;
+	info->when = when;
+	info->latch = latch;
+	info->nextCount = count;
+}
+
 void GBADMAService(struct GBA* gba, int number, struct GBADMA* info) {
 	struct GBAMemory* memory = &gba->memory;
 	struct ARMCore* cpu = gba->cpu;
@@ -301,7 +362,8 @@ void GBADMAService(struct GBA* gba, int number, struct GBADMA* info) {
 		cpu->memory.store32(cpu, dest, info->latch, 0);
 		gba->bus = info->latch;
 	} else {
-		if (sourceRegion == GBA_REGION_ROM2_EX && (memory->savedata.type == GBA_SAVEDATA_EEPROM || memory->savedata.type == GBA_SAVEDATA_EEPROM512)) {
+		if (sourceRegion == GBA_REGION_ROM2_EX &&
+		    (memory->savedata.type == GBA_SAVEDATA_EEPROM || memory->savedata.type == GBA_SAVEDATA_EEPROM512)) {
 			info->latch = GBASavedataReadEEPROM(&memory->savedata);
 			info->latch |= info->latch << 16;
 		} else if (source >= GBA_BASE_EWRAM) {
@@ -324,8 +386,11 @@ void GBADMAService(struct GBA* gba, int number, struct GBADMA* info) {
 
 	info->nextSource += info->sourceOffset;
 	info->nextDest += info->destOffset;
-	if (UNLIKELY(sourceRegion != info->nextSource >> BASE_OFFSET) || UNLIKELY(destRegion != info->nextDest >> BASE_OFFSET)) {
+	bool crossed = false;
+	if (UNLIKELY(sourceRegion != info->nextSource >> BASE_OFFSET) ||
+	    UNLIKELY(destRegion != info->nextDest >> BASE_OFFSET)) {
 		// Crossed region boundary
+		crossed = true;
 		if (info->nextSource >= GBA_BASE_ROM0 && info->nextSource < GBA_BASE_SRAM) {
 			info->sourceOffset = width;
 		} else {
@@ -334,34 +399,66 @@ void GBADMAService(struct GBA* gba, int number, struct GBADMA* info) {
 
 		// Recalculate cached cycles
 		if (width == 4) {
-			info->cycles = memory->waitstatesSeq32[info->nextSource >> BASE_OFFSET] + memory->waitstatesSeq32[info->nextDest >> BASE_OFFSET];
+			info->cycles = memory->waitstatesSeq32[info->nextSource >> BASE_OFFSET] +
+			               memory->waitstatesSeq32[info->nextDest >> BASE_OFFSET];
 		} else {
-			info->cycles = memory->waitstatesSeq16[info->nextSource >> BASE_OFFSET] + memory->waitstatesSeq16[info->nextDest >> BASE_OFFSET];
+			info->cycles = memory->waitstatesSeq16[info->nextSource >> BASE_OFFSET] +
+			               memory->waitstatesSeq16[info->nextDest >> BASE_OFFSET];
 		}
 	}
 	--info->nextCount;
 
+	int i;
+	// Fast path: this channel still has units queued this round (nextCount
+	// stays positive until the 0x80000000 end-of-round flag) and no other
+	// channel is enabled — the next DMA event is simply info->when, so skip
+	// the per-channel when-fixup scan and GBADMAUpdate's 4-channel rescan +
+	// deschedule/schedule. This tail runs once per transferred unit, so on
+	// FIFO-heavy games it was a large share of emulation time.
+	bool others_pending = false;
+	for (i = 0; i < 4; ++i) {
+		if (i == number) {
+			continue;
+		}
+		struct GBADMA* dma = &memory->dma[i];
+		if (GBADMARegisterIsEnable(dma->reg) && dma->nextCount) {
+			others_pending = true;
+			break;
+		}
+	}
+	// After a region crossing the completion test needs the last unit's
+	// regions: leave the rest to the unit-by-unit path.
+	bool more = !others_pending && !crossed && GBADMARegisterIsEnable(info->reg) && info->nextCount > 0;
+	if (more) {
+		_serviceBatch(gba, info);
+		more = info->nextCount > 0;
+	}
+
 	gba->performingDMA = 0;
 	cpu->memory.accessSource = oldAccess;
 
-	int i;
-	for (i = 0; i < 4; ++i) {
-		struct GBADMA* dma = &memory->dma[i];
-		if (GBADMARegisterIsEnable(dma->reg) && dma->nextCount) {
-			int32_t time = dma->when - info->when;
-			if (time < 0) {
-				dma->when = info->when;
+	if (more) {
+		memory->activeDMA = number;
+		mTimingSchedule(&gba->timing, &memory->dmaEvent, info->when - mTimingCurrentTime(&gba->timing));
+	} else {
+		for (i = 0; i < 4; ++i) {
+			struct GBADMA* dma = &memory->dma[i];
+			if (GBADMARegisterIsEnable(dma->reg) && dma->nextCount) {
+				int32_t time = dma->when - info->when;
+				if (time < 0) {
+					dma->when = info->when;
+				}
 			}
 		}
-	}
 
-	if (!info->nextCount) {
-		info->nextCount |= 0x80000000;
-		if (sourceRegion < GBA_REGION_ROM0 || destRegion < GBA_REGION_ROM0) {
-			info->when += 2;
+		if (!info->nextCount) {
+			info->nextCount |= 0x80000000;
+			if (sourceRegion < GBA_REGION_ROM0 || destRegion < GBA_REGION_ROM0) {
+				info->when += 2;
+			}
 		}
+		GBADMAUpdate(gba);
 	}
-	GBADMAUpdate(gba);
 }
 
 MGBA_HOT void GBADMARecalculateCycles(struct GBA* gba) {
