@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -1798,6 +1799,25 @@ static bool append_rom(const char *path, size_t size, int64_t modified, size_t *
     return true;
 }
 
+static int compare_rom_entries(const void *a, const void *b)
+{
+    const rom_entry_t *ra = (const rom_entry_t *)a;
+    const rom_entry_t *rb = (const rom_entry_t *)b;
+    int order = strcasecmp(path_basename(ra->path), path_basename(rb->path));
+    return order ? order : strcmp(ra->path, rb->path);
+}
+
+// Alphabetical, case ignored; FAT returns directory entries in creation order.
+static void sort_rom_list(void)
+{
+    ui_lock();
+    size_t count = atomic_load(&s_rom_count);
+    if (count > 1) {
+        qsort(s_roms, count, sizeof(*s_roms), compare_rom_entries);
+    }
+    ui_unlock();
+}
+
 static void reset_rom_list(void)
 {
     ui_lock();
@@ -2087,6 +2107,8 @@ static bool update_rom_cache_for_extracted_zip(const char *zip_path, const char 
     s_roms[rom_index].size = size;
     s_roms[rom_index].modified = modified;
     ui_unlock();
+    // The ROM inside can be named differently from its ZIP.
+    sort_rom_list();
 
     int64_t directory_modified = 0;
     uint64_t directory_size = 0;
@@ -2157,6 +2179,9 @@ static bool scan_roms(void)
     }
 
     closedir(dir);
+    if (complete) {
+        sort_rom_list();
+    }
     ESP_LOGW(TAG, "ROM scan: %u ROM(s) listed, %u directory entries, %u not ROMs, %u skipped",
              (unsigned)atomic_load(&s_rom_count), entries, other, skipped);
 
@@ -2180,6 +2205,10 @@ static void run_rom_scan(void)
 {
     bool refresh_marker = false;
     bool cache_loaded = load_rom_cache(&refresh_marker);
+    if (cache_loaded) {
+        // Indexes written before the list was sorted are in directory order.
+        sort_rom_list();
+    }
     if (cache_loaded && refresh_marker) {
         int64_t directory_modified = 0;
         uint64_t directory_size = 0;
