@@ -7,3 +7,4 @@ dependencies.lock
 sdkconfig.old
 .tmp
 compile_commands.json
+.DS_Store
