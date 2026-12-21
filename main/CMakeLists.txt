@@ -37,7 +37,7 @@ idf_component_register(
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     target_link_libraries(${COMPONENT_LIB} PRIVATE mgba-esp)
-    target_link_libraries(mgba-esp idf::heap)
+    target_link_libraries(mgba-esp idf::heap idf::freertos idf::esp_timer)
     set(MGBA_ESP_FAST_OPTIONS
         -O3
         -fomit-frame-pointer
@@ -74,6 +74,8 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "${MGBA_DIR}/src/arm/arm_mixer.c"
         "${MGBA_DIR}/src/arm/arm_mixer_native.S"
         "${MGBA_DIR}/src/arm/arm_bios.c"
+        # Draws the GBA picture on core 1 (from Adafruit Retro Metro)
+        "${MGBA_DIR}/src/gba/renderers/thread-renderer.c"
     )
     target_include_directories(${COMPONENT_LIB} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../managed_components/espressif__esp_board_manager/devices/dev_display_lcd"

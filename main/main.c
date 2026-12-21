@@ -240,6 +240,12 @@ static QueueHandle_t s_emu_cmd_queue;
 static mColor *s_framebuffers[2];
 static mColor *s_active_framebuffer;
 static mColor *s_render_framebuffer;
+// mGBA draws on core 1 and the display takes its newest finished frame.
+static struct mCore *s_thread_frames_core;
+
+bool GBACoreUsesThreadRenderer(struct mCore *core);
+extern uint64_t g_gba_thread_busy_us, g_gba_thread_wait_us;  // thread-renderer.c
+const void *GBACoreLatestFrame(struct mCore *core);
 static SemaphoreHandle_t s_frame_lock;
 static TaskHandle_t s_render_task_handle;
 static uint16_t *s_lcd_fb;
@@ -1132,6 +1138,21 @@ static void redraw_game_screen(void)
 static void request_render_frame(void)
 {
     if (!s_render_task_handle || !s_active_framebuffer || !s_framebuffers[0] || !s_framebuffers[1]) {
+        return;
+    }
+    if (s_thread_frames_core) {
+        // Only while the render task is idle: the frame handed out stays
+        // untouched until the next GBACoreLatestFrame() call.
+        if (xSemaphoreTake(s_frame_lock, 0) == pdTRUE) {
+            const void *latest = GBACoreLatestFrame(s_thread_frames_core);
+            if (latest) {
+                s_render_framebuffer = (mColor *)latest;
+            }
+            xSemaphoreGive(s_frame_lock);
+            if (latest) {
+                xTaskNotifyGive(s_render_task_handle);
+            }
+        }
         return;
     }
     if (xSemaphoreTake(s_frame_lock, 0) == pdTRUE) {
@@ -3521,6 +3542,15 @@ static void emu_task(void *arg)
         mCoreSetRTC(core, &s_rtc_source);
 
         core->reset(core);
+        if (GBACoreUsesThreadRenderer(core)) {
+            // The backend keeps drawing into s_active_framebuffer; show the other one
+            // until the first finished frame arrives.
+            xSemaphoreTake(s_frame_lock, portMAX_DELAY);
+            s_render_framebuffer = (s_active_framebuffer == s_framebuffers[0]) ? s_framebuffers[1] : s_framebuffers[0];
+            s_thread_frames_core = core;
+            xSemaphoreGive(s_frame_lock);
+            ESP_LOGW(TAG, "GBA renderer draws on core 1");
+        }
         s_game_running = true;
         atomic_store(&s_ui_mode, UI_MODE_GAME);
         redraw_game_screen();
@@ -3529,6 +3559,11 @@ static void emu_task(void *arg)
         const int64_t frame_us = 1000000 / GBA_FPS;
         uint32_t frame_count = 0;
         uint32_t frames_this_second = 0;
+        // Performance log: average emulation time per frame (independent of pacing).
+        int64_t perf_run_us = 0;
+        uint32_t perf_frames = 0;
+        uint64_t perf_busy0 = g_gba_thread_busy_us, perf_wait0 = g_gba_thread_wait_us;
+        uint8_t perf_seconds = 0;
         uint8_t requested_frameskip = atomic_load(&s_frameskip);
         uint8_t effective_frameskip = requested_frameskip;
         uint8_t auto_fskip_stable_seconds = 0;
@@ -3724,7 +3759,10 @@ static void emu_task(void *arg)
                 core->setKeys(core, keys);
                 last_emu_keys = keys;
             }
+            int64_t run_start_us = esp_timer_get_time();
             core->runFrame(core);
+            perf_run_us += esp_timer_get_time() - run_start_us;
+            ++perf_frames;
             ++frame_count;
             ++frames_this_second;
             if (--display_countdown == 0) {
@@ -3767,6 +3805,19 @@ static void emu_task(void *arg)
                 if (atomic_load(&s_show_fps)) {
                     draw_fps(fps);
                 }
+                if (++perf_seconds >= 10 && perf_frames) {
+                    ESP_LOGW(TAG, "GBA perf: %.2f ms emulation per frame (%.2f ms waiting for core 1, "
+                             "core 1 drawing %.2f ms), %.1f fps, frameskip %u",
+                             (double)perf_run_us / 1000.0 / perf_frames,
+                             (double)(g_gba_thread_wait_us - perf_wait0) / 1000.0 / perf_frames,
+                             (double)(g_gba_thread_busy_us - perf_busy0) / 1000.0 / perf_frames,
+                             (double)fps, (unsigned)effective_frameskip);
+                    perf_busy0 = g_gba_thread_busy_us;
+                    perf_wait0 = g_gba_thread_wait_us;
+                    perf_run_us = 0;
+                    perf_frames = 0;
+                    perf_seconds = 0;
+                }
                 frames_this_second = 0;
                 fps_time = now;
             }
@@ -3808,6 +3859,17 @@ static void emu_task(void *arg)
         atomic_store(&s_keys, 0);
         audio_codec_set_enabled(false);
         clear_audio_queue();
+        if (s_thread_frames_core) {
+            // The renderer's frames go with the core: keep the last one in our own buffer.
+            xSemaphoreTake(s_frame_lock, portMAX_DELAY);
+            mColor *own = (s_active_framebuffer == s_framebuffers[0]) ? s_framebuffers[1] : s_framebuffers[0];
+            if (s_render_framebuffer != own) {
+                memcpy(own, s_render_framebuffer, GBA_WIDTH * GBA_HEIGHT * sizeof(mColor));
+                s_render_framebuffer = own;
+            }
+            s_thread_frames_core = NULL;
+            xSemaphoreGive(s_frame_lock);
+        }
         core->deinit(core);
         release_rom_buffer();
     }
