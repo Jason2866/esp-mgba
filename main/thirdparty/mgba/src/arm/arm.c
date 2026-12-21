@@ -7,6 +7,7 @@
 
 #include <mgba/internal/arm/isa-arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
+#include "arm_mixer.h"
 #include <mgba/internal/arm/isa-thumb.h>
 
 #ifdef MGBA_STANDALONE
@@ -326,6 +327,7 @@ MGBA_HOT void ARMRunLoop(struct ARMCore* cpu) {
 		} else {
 			while (cpu->cycles < cpu->nextEvent) {
 				ARMStepNoCache(cpu);
+				ARM_MIXER_CHECK(cpu);
 			}
 		}
 		cpu->irqh.processEvents(cpu);
@@ -339,6 +341,7 @@ MGBA_HOT void ARMRunLoop(struct ARMCore* cpu) {
 	} else {
 		while (cpu->cycles < cpu->nextEvent) {
 			ARMStep(cpu);
+			ARM_MIXER_CHECK(cpu);
 		}
 	}
 	cpu->irqh.processEvents(cpu);

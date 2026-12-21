@@ -68,6 +68,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "${MGBA_DIR}/src/util/vfs/vfs-file.c"
         "${MGBA_DIR}/src/util/vfs/vfs-dirent.c"
         "${CMAKE_CURRENT_LIST_DIR}/rom_cache.c"
+        # Native RISC-V MP2K sound mixer (from Adafruit Retro Metro)
+        "${MGBA_DIR}/src/arm/arm_mixer.c"
+        "${MGBA_DIR}/src/arm/arm_mixer_native.S"
     )
     target_include_directories(${COMPONENT_LIB} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../managed_components/espressif__esp_board_manager/devices/dev_display_lcd"
