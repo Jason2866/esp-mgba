@@ -93,7 +93,7 @@
 #define ROM_CACHE_PATH      SD_CARD_ROOT "/roms/.gba_rom_index"
 #define ROM_CACHE_TEMP_PATH SD_CARD_ROOT "/roms/.gba_rom_index.tmp"
 #define ROM_CACHE_MAGIC     0x524F4D47u
-#define ROM_CACHE_VERSION   5u
+#define ROM_CACHE_VERSION   6u
 #define AUDIO_CODEC_WRITE_SAMPLES 512
 #define MEM_MONITOR_CORE   1
 #define TOUCH_MAX_POINTS   5
@@ -473,7 +473,15 @@ static void draw_text(int x, int y, const char *text, uint16_t color, int scale,
     int cursor = x;
     int step = (FONT_W + 1) * scale;
     while (*text && cursor + FONT_W * scale <= x + max_px) {
-        draw_char(cursor, y, *text++, color, scale);
+        unsigned char ch = (unsigned char)*text++;
+        if (ch >= 0x80) {
+            // UTF-8 (file names): one placeholder per character, not per byte.
+            while (((unsigned char)*text & 0xC0) == 0x80) {
+                ++text;
+            }
+            ch = '?';
+        }
+        draw_char(cursor, y, (char)ch, color, scale);
         cursor += step;
     }
 }
@@ -1955,7 +1963,7 @@ static bool load_rom_cache(bool *refresh_marker)
             size_after == directory_size;
     if (valid) {
         *refresh_marker = marker_changed;
-        ESP_LOGI(TAG, "Loaded %u ROM file(s) from cache", (unsigned)atomic_load(&s_rom_count));
+        ESP_LOGW(TAG, "Loaded %u ROM file(s) from the index", (unsigned)atomic_load(&s_rom_count));
         goto done;
     }
 
@@ -2103,17 +2111,27 @@ static bool scan_roms(void)
     int64_t last_redraw_us = 0;
     struct dirent *entry = NULL;
     bool complete = true;
+    unsigned entries = 0;
+    unsigned other = 0;
+    unsigned skipped = 0;
     while ((entry = readdir(dir))) {
+        ++entries;
         if (!has_gba_ext(entry->d_name) && !has_zip_ext(entry->d_name)) {
+            ++other;
             continue;
         }
 
         char path[ROM_PATH_MAX];
         int written = snprintf(path, sizeof(path), ROM_DIR "/%s", entry->d_name);
-        if (written > 0 && (size_t)written < sizeof(path)) {
+        if (written <= 0 || (size_t)written >= sizeof(path)) {
+            ESP_LOGW(TAG, "Skipping ROM, path too long: %s", entry->d_name);
+            ++skipped;
+        } else {
             size_t size = 0;
             int64_t modified = 0;
             if (!file_metadata(path, &size, &modified)) {
+                ESP_LOGW(TAG, "Skipping ROM, cannot stat: %s", path);
+                ++skipped;
                 continue;
             }
             size_t count = 0;
@@ -2130,7 +2148,8 @@ static bool scan_roms(void)
     }
 
     closedir(dir);
-    ESP_LOGI(TAG, "Found %u ROM file(s)", (unsigned)atomic_load(&s_rom_count));
+    ESP_LOGW(TAG, "ROM scan: %u ROM(s) listed, %u directory entries, %u not ROMs, %u skipped",
+             (unsigned)atomic_load(&s_rom_count), entries, other, skipped);
 
     int64_t marker_after = 0;
     uint64_t size_after = 0;
