@@ -288,6 +288,8 @@ static SemaphoreHandle_t s_ppa_done_sem;
 static void *s_rom_data;
 static size_t s_rom_size;
 static char s_loaded_rom_path[ROM_PATH_MAX];
+// The ROM played last (settings key last_rom), preselected in the ROM menu.
+static char s_last_rom_path[ROM_PATH_MAX];
 typedef struct {
     char path[ROM_PATH_MAX];
     size_t size;
@@ -1453,7 +1455,7 @@ static void load_settings_from_sd(void)
         return;
     }
 
-    char line[64];
+    char line[ROM_PATH_MAX + 32];
     while (fgets(line, sizeof(line), file)) {
         char *key = line;
         while (*key == ' ' || *key == '\t') {
@@ -1528,6 +1530,8 @@ static void load_settings_from_sd(void)
             if (scale >= MIN_GBA_SCALE && scale <= MAX_GBA_SCALE) {
                 atomic_store(&s_game_scale, (uint8_t)scale);
             }
+        } else if (strcmp(key, "last_rom") == 0) {
+            strlcpy(s_last_rom_path, value, sizeof(s_last_rom_path));
         }
     }
 
@@ -1553,6 +1557,9 @@ static void save_settings_to_sd(void)
     fprintf(file, "show_fps=%u\n", atomic_load(&s_show_fps) ? 1U : 0U);
     fprintf(file, "scale_linear=%u\n", atomic_load(&s_scale_linear) ? 1U : 0U);
     fprintf(file, "game_scale=%u\n", (unsigned)atomic_load(&s_game_scale));
+    if (s_last_rom_path[0]) {
+        fprintf(file, "last_rom=%s\n", s_last_rom_path);
+    }
     fclose(file);
 }
 
@@ -1837,6 +1844,29 @@ static void sort_rom_list(void)
         qsort(s_roms, count, sizeof(*s_roms), compare_rom_entries);
     }
     ui_unlock();
+}
+
+// Puts the gamepad cursor on the ROM played last and shows its page.
+static void rom_menu_preselect_last(void)
+{
+    if (!s_last_rom_path[0]) {
+        return;
+    }
+    size_t found = SIZE_MAX;
+    ui_lock();
+    size_t count = atomic_load(&s_rom_count);
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(s_roms[i].path, s_last_rom_path) == 0) {
+            found = i;
+            break;
+        }
+    }
+    ui_unlock();
+    if (found != SIZE_MAX) {
+        atomic_store(&s_rom_cursor, found);
+        atomic_store(&s_rom_list_offset, (found / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX);
+        atomic_store(&s_rom_cursor_visible, true);
+    }
 }
 
 static void reset_rom_list(void)
@@ -2244,6 +2274,9 @@ static void run_rom_scan(void)
     // Track scan completion separately from scan success: an empty directory is a valid result,
     // but opendir/PSRAM allocation failures should be treated as a failed scan with a retry.
     bool scan_ok = cache_loaded ? true : scan_roms();
+    if (scan_ok) {
+        rom_menu_preselect_last();
+    }
 
     atomic_store(&s_rom_menu_ready, true);
     draw_rom_menu_if_visible(false);
@@ -3401,6 +3434,7 @@ static void emu_task(void *arg)
         }
         xQueueReset(s_rom_queue);
         if (reuse_rom_list) {
+            rom_menu_preselect_last();
             atomic_store(&s_rom_menu_ready, true);
             draw_rom_menu(false);
         } else {
@@ -3553,6 +3587,13 @@ static void emu_task(void *arg)
         }
         s_game_running = true;
         atomic_store(&s_ui_mode, UI_MODE_GAME);
+        // Remember it for the ROM menu. After a ZIP is unpacked, its list entry
+        // becomes the unpacked ROM, the path that was loaded.
+        const char *played = s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path;
+        if (strcmp(s_last_rom_path, played) != 0) {
+            strlcpy(s_last_rom_path, played, sizeof(s_last_rom_path));
+            save_settings_to_sd();
+        }
         redraw_game_screen();
         ESP_LOGW(TAG, "GBA core running: %s", path_basename(s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path));
 
