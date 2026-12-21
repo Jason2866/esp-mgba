@@ -240,6 +240,12 @@ static QueueHandle_t s_emu_cmd_queue;
 static mColor *s_framebuffers[2];
 static mColor *s_active_framebuffer;
 static mColor *s_render_framebuffer;
+// mGBA draws on core 1 and the display takes its newest finished frame.
+static struct mCore *s_thread_frames_core;
+
+bool GBACoreUsesThreadRenderer(struct mCore *core);
+extern uint64_t g_gba_thread_busy_us, g_gba_thread_wait_us;  // thread-renderer.c
+const void *GBACoreLatestFrame(struct mCore *core);
 static SemaphoreHandle_t s_frame_lock;
 static TaskHandle_t s_render_task_handle;
 static uint16_t *s_lcd_fb;
@@ -282,6 +288,8 @@ static SemaphoreHandle_t s_ppa_done_sem;
 static void *s_rom_data;
 static size_t s_rom_size;
 static char s_loaded_rom_path[ROM_PATH_MAX];
+// The ROM played last (settings key last_rom), preselected in the ROM menu.
+static char s_last_rom_path[ROM_PATH_MAX];
 typedef struct {
     char path[ROM_PATH_MAX];
     size_t size;
@@ -1134,6 +1142,21 @@ static void request_render_frame(void)
     if (!s_render_task_handle || !s_active_framebuffer || !s_framebuffers[0] || !s_framebuffers[1]) {
         return;
     }
+    if (s_thread_frames_core) {
+        // Only while the render task is idle: the frame handed out stays
+        // untouched until the next GBACoreLatestFrame() call.
+        if (xSemaphoreTake(s_frame_lock, 0) == pdTRUE) {
+            const void *latest = GBACoreLatestFrame(s_thread_frames_core);
+            if (latest) {
+                s_render_framebuffer = (mColor *)latest;
+            }
+            xSemaphoreGive(s_frame_lock);
+            if (latest) {
+                xTaskNotifyGive(s_render_task_handle);
+            }
+        }
+        return;
+    }
     if (xSemaphoreTake(s_frame_lock, 0) == pdTRUE) {
         s_render_framebuffer = s_active_framebuffer;
         s_active_framebuffer = (s_active_framebuffer == s_framebuffers[0]) ? s_framebuffers[1] : s_framebuffers[0];
@@ -1432,7 +1455,7 @@ static void load_settings_from_sd(void)
         return;
     }
 
-    char line[64];
+    char line[ROM_PATH_MAX + 32];
     while (fgets(line, sizeof(line), file)) {
         char *key = line;
         while (*key == ' ' || *key == '\t') {
@@ -1507,6 +1530,8 @@ static void load_settings_from_sd(void)
             if (scale >= MIN_GBA_SCALE && scale <= MAX_GBA_SCALE) {
                 atomic_store(&s_game_scale, (uint8_t)scale);
             }
+        } else if (strcmp(key, "last_rom") == 0) {
+            strlcpy(s_last_rom_path, value, sizeof(s_last_rom_path));
         }
     }
 
@@ -1532,6 +1557,9 @@ static void save_settings_to_sd(void)
     fprintf(file, "show_fps=%u\n", atomic_load(&s_show_fps) ? 1U : 0U);
     fprintf(file, "scale_linear=%u\n", atomic_load(&s_scale_linear) ? 1U : 0U);
     fprintf(file, "game_scale=%u\n", (unsigned)atomic_load(&s_game_scale));
+    if (s_last_rom_path[0]) {
+        fprintf(file, "last_rom=%s\n", s_last_rom_path);
+    }
     fclose(file);
 }
 
@@ -1816,6 +1844,29 @@ static void sort_rom_list(void)
         qsort(s_roms, count, sizeof(*s_roms), compare_rom_entries);
     }
     ui_unlock();
+}
+
+// Puts the gamepad cursor on the ROM played last and shows its page.
+static void rom_menu_preselect_last(void)
+{
+    if (!s_last_rom_path[0]) {
+        return;
+    }
+    size_t found = SIZE_MAX;
+    ui_lock();
+    size_t count = atomic_load(&s_rom_count);
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(s_roms[i].path, s_last_rom_path) == 0) {
+            found = i;
+            break;
+        }
+    }
+    ui_unlock();
+    if (found != SIZE_MAX) {
+        atomic_store(&s_rom_cursor, found);
+        atomic_store(&s_rom_list_offset, (found / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX);
+        atomic_store(&s_rom_cursor_visible, true);
+    }
 }
 
 static void reset_rom_list(void)
@@ -2223,6 +2274,9 @@ static void run_rom_scan(void)
     // Track scan completion separately from scan success: an empty directory is a valid result,
     // but opendir/PSRAM allocation failures should be treated as a failed scan with a retry.
     bool scan_ok = cache_loaded ? true : scan_roms();
+    if (scan_ok) {
+        rom_menu_preselect_last();
+    }
 
     atomic_store(&s_rom_menu_ready, true);
     draw_rom_menu_if_visible(false);
@@ -3380,6 +3434,7 @@ static void emu_task(void *arg)
         }
         xQueueReset(s_rom_queue);
         if (reuse_rom_list) {
+            rom_menu_preselect_last();
             atomic_store(&s_rom_menu_ready, true);
             draw_rom_menu(false);
         } else {
@@ -3521,14 +3576,35 @@ static void emu_task(void *arg)
         mCoreSetRTC(core, &s_rtc_source);
 
         core->reset(core);
+        if (GBACoreUsesThreadRenderer(core)) {
+            // The backend keeps drawing into s_active_framebuffer; show the other one
+            // until the first finished frame arrives.
+            xSemaphoreTake(s_frame_lock, portMAX_DELAY);
+            s_render_framebuffer = (s_active_framebuffer == s_framebuffers[0]) ? s_framebuffers[1] : s_framebuffers[0];
+            s_thread_frames_core = core;
+            xSemaphoreGive(s_frame_lock);
+            ESP_LOGW(TAG, "GBA renderer draws on core 1");
+        }
         s_game_running = true;
         atomic_store(&s_ui_mode, UI_MODE_GAME);
+        // Remember it for the ROM menu. After a ZIP is unpacked, its list entry
+        // becomes the unpacked ROM, the path that was loaded.
+        const char *played = s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path;
+        if (strcmp(s_last_rom_path, played) != 0) {
+            strlcpy(s_last_rom_path, played, sizeof(s_last_rom_path));
+            save_settings_to_sd();
+        }
         redraw_game_screen();
         ESP_LOGW(TAG, "GBA core running: %s", path_basename(s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path));
 
         const int64_t frame_us = 1000000 / GBA_FPS;
         uint32_t frame_count = 0;
         uint32_t frames_this_second = 0;
+        // Performance log: average emulation time per frame (independent of pacing).
+        int64_t perf_run_us = 0;
+        uint32_t perf_frames = 0;
+        uint64_t perf_busy0 = g_gba_thread_busy_us, perf_wait0 = g_gba_thread_wait_us;
+        uint8_t perf_seconds = 0;
         uint8_t requested_frameskip = atomic_load(&s_frameskip);
         uint8_t effective_frameskip = requested_frameskip;
         uint8_t auto_fskip_stable_seconds = 0;
@@ -3724,7 +3800,10 @@ static void emu_task(void *arg)
                 core->setKeys(core, keys);
                 last_emu_keys = keys;
             }
+            int64_t run_start_us = esp_timer_get_time();
             core->runFrame(core);
+            perf_run_us += esp_timer_get_time() - run_start_us;
+            ++perf_frames;
             ++frame_count;
             ++frames_this_second;
             if (--display_countdown == 0) {
@@ -3767,6 +3846,19 @@ static void emu_task(void *arg)
                 if (atomic_load(&s_show_fps)) {
                     draw_fps(fps);
                 }
+                if (++perf_seconds >= 10 && perf_frames) {
+                    ESP_LOGW(TAG, "GBA perf: %.2f ms emulation per frame (%.2f ms waiting for core 1, "
+                             "core 1 drawing %.2f ms), %.1f fps, frameskip %u",
+                             (double)perf_run_us / 1000.0 / perf_frames,
+                             (double)(g_gba_thread_wait_us - perf_wait0) / 1000.0 / perf_frames,
+                             (double)(g_gba_thread_busy_us - perf_busy0) / 1000.0 / perf_frames,
+                             (double)fps, (unsigned)effective_frameskip);
+                    perf_busy0 = g_gba_thread_busy_us;
+                    perf_wait0 = g_gba_thread_wait_us;
+                    perf_run_us = 0;
+                    perf_frames = 0;
+                    perf_seconds = 0;
+                }
                 frames_this_second = 0;
                 fps_time = now;
             }
@@ -3808,6 +3900,17 @@ static void emu_task(void *arg)
         atomic_store(&s_keys, 0);
         audio_codec_set_enabled(false);
         clear_audio_queue();
+        if (s_thread_frames_core) {
+            // The renderer's frames go with the core: keep the last one in our own buffer.
+            xSemaphoreTake(s_frame_lock, portMAX_DELAY);
+            mColor *own = (s_active_framebuffer == s_framebuffers[0]) ? s_framebuffers[1] : s_framebuffers[0];
+            if (s_render_framebuffer != own) {
+                memcpy(own, s_render_framebuffer, GBA_WIDTH * GBA_HEIGHT * sizeof(mColor));
+                s_render_framebuffer = own;
+            }
+            s_thread_frames_core = NULL;
+            xSemaphoreGive(s_frame_lock);
+        }
         core->deinit(core);
         release_rom_buffer();
     }

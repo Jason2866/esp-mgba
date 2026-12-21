@@ -25,6 +25,12 @@
 #endif
 #include <mgba/internal/gba/renderers/proxy.h>
 #include <mgba/internal/gba/renderers/video-software.h>
+#if defined(MGBA_STANDALONE) && !defined(MGBA_THREAD_RENDER)
+#define MGBA_THREAD_RENDER 1
+#endif
+#if MGBA_THREAD_RENDER
+#include <mgba/internal/gba/renderers/thread-renderer.h>
+#endif
 #include <mgba/internal/gba/savedata.h>
 #include <mgba/internal/gba/serialize.h>
 #include <mgba-util/crc32.h>
@@ -200,6 +206,9 @@ struct GBACore {
 	struct mCore d;
 	struct GBAVideoRenderer dummyRenderer;
 	struct GBAVideoSoftwareRenderer renderer;
+#if MGBA_THREAD_RENDER
+	struct GBAVideoThreadRenderer threadRenderer;  // draws with renderer on the other core
+#endif
 #ifdef BUILD_GLES3
 	struct GBAVideoGLRenderer glRenderer;
 #endif
@@ -773,6 +782,11 @@ static void _GBACoreReset(struct mCore* core) {
 			gbacore->proxyRenderer.flushScanline = flushScanline;
 		}
 #endif
+#if MGBA_THREAD_RENDER
+		if (renderer == &gbacore->renderer.d && GBAVideoThreadRendererCreate(&gbacore->threadRenderer, renderer)) {
+			renderer = &gbacore->threadRenderer.d;
+		}
+#endif
 		if (renderer) {
 			GBAVideoAssociateRenderer(&gba->video, renderer);
 		}
@@ -869,6 +883,28 @@ static void _GBACoreRunFrame(struct mCore* core) {
 
 static void _GBACoreRunLoop(struct mCore* core) {
 	ARMRunLoop(core->cpu);
+}
+
+bool GBACoreUsesThreadRenderer(struct mCore* core) {
+#if MGBA_THREAD_RENDER
+	struct GBACore* gbacore = (struct GBACore*) core;
+	struct GBA* gba = core->board;
+	return gba->video.renderer == &gbacore->threadRenderer.d;
+#else
+	UNUSED(core);
+	return false;
+#endif
+}
+
+const void* GBACoreLatestFrame(struct mCore* core) {
+#if MGBA_THREAD_RENDER
+	if (GBACoreUsesThreadRenderer(core)) {
+		return GBAVideoThreadRendererLatestFrame(&((struct GBACore*) core)->threadRenderer);
+	}
+#else
+	UNUSED(core);
+#endif
+	return NULL;
 }
 
 static void _GBACoreStep(struct mCore* core) {
