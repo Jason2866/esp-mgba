@@ -33,7 +33,6 @@
 #include "esp_codec_dev.h"
 
 #include <mgba-util/audio-buffer.h>
-#include <mgba-util/audio-resampler.h>
 #include <mgba-util/image.h>
 #include <mgba-util/vfs.h>
 #include <mgba/core/config.h>
@@ -87,7 +86,6 @@
 #define AUDIO_CHUNK_SAMPLES 256
 #define AUDIO_RING_CHUNKS   96
 #define AUDIO_MAX_POST_CHUNKS 8
-#define AUDIO_RESAMPLE_SOURCE_SAMPLES 4096
 #define ROM_SCAN_TASK_STACK (4 * 1024)
 #define ROM_SCAN_TASK_PRIORITY 3
 #define ROM_SCAN_TASK_CORE  0
@@ -96,7 +94,6 @@
 #define ROM_CACHE_TEMP_PATH SD_CARD_ROOT "/roms/.gba_rom_index.tmp"
 #define ROM_CACHE_MAGIC     0x524F4D47u
 #define ROM_CACHE_VERSION   5u
-#define AUDIO_RESAMPLE_DEST_SAMPLES 4096
 #define AUDIO_CODEC_WRITE_SAMPLES 512
 #define MEM_MONITOR_CORE   1
 #define TOUCH_MAX_POINTS   5
@@ -258,9 +255,22 @@ static bool s_audio_codec_opened;
 static _Atomic bool s_audio_codec_wanted;
 static bool s_audio_pa_enabled;
 static uint8_t s_audio_codec_volume_applied;
-static struct mAudioBuffer s_audio_resample_source;
-static struct mAudioBuffer s_audio_resample_dest;
-static struct mAudioResampler s_audio_resampler;
+// Integer box-averaging resampler (after Adafruit Retro Metro's gba_resample.h),
+// stereo. Each output sample is the average of the input over its time span.
+// Time is counted in 1 / (in_rate * out_rate) s with both rates divided by their
+// GCD (32768 -> 48000 Hz becomes 256 : 375), so the sums fit in 32 bits and
+// every output sample costs one hardware division per channel instead of the
+// software double-precision math of mGBA's cosine resampler.
+typedef struct {
+    uint32_t in_rate;   // time span of one output sample
+    uint32_t out_rate;  // time span of one input sample
+    uint32_t fill;      // how much of the current output span is in
+    int32_t sum_l;
+    int32_t sum_r;
+} audio_box_resampler_t;
+
+static audio_box_resampler_t s_audio_resampler;
+static size_t s_audio_pending_frames;
 static int16_t s_audio_write_buf[AUDIO_CODEC_WRITE_SAMPLES * 2];
 static const int16_t s_audio_silence_chunk[AUDIO_CHUNK_SAMPLES * 2];
 static ppa_client_handle_t s_ppa_srm;
@@ -1550,15 +1560,87 @@ static void audio_post_buffer(struct mAVStream *stream, struct mAudioBuffer *buf
     }
 }
 
+static uint32_t gcd_u32(uint32_t a, uint32_t b)
+{
+    while (b) {
+        uint32_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
 static void audio_resampler_reset(uint32_t source_rate)
 {
     if (!source_rate) {
         source_rate = AUDIO_CORE_SAMPLE_RATE;
     }
-    mAudioBufferClear(&s_audio_resample_source);
-    mAudioBufferClear(&s_audio_resample_dest);
-    mAudioResamplerSetSource(&s_audio_resampler, &s_audio_resample_source, source_rate, true);
-    s_audio_resampler.timestamp = 0.0;
+    uint32_t in_rate = source_rate;
+    uint32_t out_rate = AUDIO_CODEC_SAMPLE_RATE;
+    uint32_t g = gcd_u32(in_rate, out_rate);
+    in_rate /= g;
+    out_rate /= g;
+    // |sum| <= 32768 * in_rate must fit in int32_t; only odd rates need this
+    // (it costs a tiny pitch error), the GBA's 32768 << n rates never do.
+    while (in_rate > 0xFFFF || out_rate > 0xFFFF) {
+        in_rate = (in_rate + 1) >> 1;
+        out_rate = (out_rate + 1) >> 1;
+    }
+    s_audio_resampler = (audio_box_resampler_t) {
+        .in_rate = in_rate ? in_rate : 1,
+        .out_rate = out_rate ? out_rate : 1,
+    };
+    s_audio_pending_frames = 0;
+}
+
+static inline void audio_flush_write_buf(void)
+{
+    int ret = esp_codec_dev_write(s_audio_codec, s_audio_write_buf, sizeof(s_audio_write_buf));
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_LOGW(TAG, "Audio write failed: %d", ret);
+    } else {
+        atomic_fetch_add(&s_audio_write_count, 1);
+    }
+    s_audio_pending_frames = 0;
+}
+
+static void audio_resample_and_write(const int16_t *input, size_t frames)
+{
+    audio_box_resampler_t *rs = &s_audio_resampler;
+    const uint32_t in_rate = rs->in_rate;
+    const int32_t div = (int32_t)in_rate;
+    uint32_t fill = rs->fill;
+    int32_t sum_l = rs->sum_l;
+    int32_t sum_r = rs->sum_r;
+    size_t pending = s_audio_pending_frames;
+
+    for (size_t i = 0; i < frames; ++i) {
+        const int32_t l = input[i * 2];
+        const int32_t r = input[i * 2 + 1];
+        uint32_t left = rs->out_rate;
+        while (left >= in_rate - fill) {
+            const int32_t part = (int32_t)(in_rate - fill);
+            s_audio_write_buf[pending * 2] = (int16_t)((sum_l + l * part) / div);
+            s_audio_write_buf[pending * 2 + 1] = (int16_t)((sum_r + r * part) / div);
+            left -= (uint32_t)part;
+            fill = 0;
+            sum_l = 0;
+            sum_r = 0;
+            if (++pending == AUDIO_CODEC_WRITE_SAMPLES) {
+                s_audio_pending_frames = pending;
+                audio_flush_write_buf();
+                pending = 0;
+            }
+        }
+        sum_l += l * (int32_t)left;
+        sum_r += r * (int32_t)left;
+        fill += left;
+    }
+
+    rs->fill = fill;
+    rs->sum_l = sum_l;
+    rs->sum_r = sum_r;
+    s_audio_pending_frames = pending;
 }
 
 static bool audio_output_requested(void)
@@ -1626,7 +1708,6 @@ static void audio_task(void *arg)
 {
     (void)arg;
     uint32_t current_rate = atomic_load(&s_audio_source_rate);
-    size_t pending_frames = 0;
     audio_resampler_reset(current_rate);
 
     while (true) {
@@ -1643,51 +1724,20 @@ static void audio_task(void *arg)
         if (source_rate != current_rate) {
             current_rate = source_rate;
             audio_resampler_reset(current_rate);
-            pending_frames = 0;
         }
 
         if (!audio_output_requested()) {
             audio_task_close_codec();
             audio_resampler_reset(current_rate);
-            pending_frames = 0;
             vRingbufferReturnItem(s_audio_ringbuf, item);
             continue;
         }
 
         if (audio_task_open_codec()) {
             const int16_t *input = (const int16_t *)item;
-            size_t input_frames = bytes / (2 * sizeof(int16_t));
-            size_t written = mAudioBufferWrite(&s_audio_resample_source, input, input_frames);
-            if (written < input_frames) {
-                atomic_fetch_add(&s_audio_drop_count, 1);
-            }
-            mAudioResamplerProcess(&s_audio_resampler);
-
-            while (mAudioBufferAvailable(&s_audio_resample_dest) > 0) {
-                size_t room = AUDIO_CODEC_WRITE_SAMPLES - pending_frames;
-                size_t read = mAudioBufferRead(&s_audio_resample_dest,
-                                               &s_audio_write_buf[pending_frames * 2],
-                                               room);
-                if (!read) {
-                    break;
-                }
-                pending_frames += read;
-
-                if (pending_frames == AUDIO_CODEC_WRITE_SAMPLES) {
-                    int ret = esp_codec_dev_write(s_audio_codec, s_audio_write_buf,
-                                                  sizeof(s_audio_write_buf));
-                    if (ret != ESP_CODEC_DEV_OK) {
-                        ESP_LOGW(TAG, "Audio write failed: %d", ret);
-                        pending_frames = 0;
-                        break;
-                    }
-                    pending_frames = 0;
-                    atomic_fetch_add(&s_audio_write_count, 1);
-                }
-            }
+            audio_resample_and_write(input, bytes / (2 * sizeof(int16_t)));
         } else {
             audio_resampler_reset(current_rate);
-            pending_frames = 0;
         }
         vRingbufferReturnItem(s_audio_ringbuf, item);
     }
@@ -2181,12 +2231,11 @@ static void log_memory_usage(void)
              (unsigned)sram_largest,
              (unsigned)sram_min_free);
     ESP_LOGI(TAG,
-             "Audio enabled=%u codec=%u src=%uHz in=%u out=%u queued=%u written=%u dropped=%u",
+             "Audio enabled=%u codec=%u src=%uHz pending=%u queued=%u written=%u dropped=%u",
              atomic_load(&s_audio_enabled) ? 1U : 0U,
              (s_audio_codec && s_audio_codec_opened) ? 1U : 0U,
              (unsigned)atomic_load(&s_audio_source_rate),
-             (unsigned)mAudioBufferAvailable(&s_audio_resample_source),
-             (unsigned)mAudioBufferAvailable(&s_audio_resample_dest),
+             (unsigned)s_audio_pending_frames,
              (unsigned)atomic_exchange(&s_audio_post_count, 0),
              (unsigned)atomic_exchange(&s_audio_write_count, 0),
              (unsigned)atomic_exchange(&s_audio_drop_count, 0));
@@ -3664,11 +3713,7 @@ void app_main(void)
         ESP_LOGE(TAG, "Failed to create audio ring buffer");
         return;
     }
-    mAudioBufferInit(&s_audio_resample_source, AUDIO_RESAMPLE_SOURCE_SAMPLES, 2);
-    mAudioBufferInit(&s_audio_resample_dest, AUDIO_RESAMPLE_DEST_SAMPLES, 2);
-    mAudioResamplerInit(&s_audio_resampler, mINTERPOLATOR_COSINE);
-    mAudioResamplerSetDestination(&s_audio_resampler, &s_audio_resample_dest, AUDIO_CODEC_SAMPLE_RATE);
-    mAudioResamplerSetSource(&s_audio_resampler, &s_audio_resample_source, AUDIO_CORE_SAMPLE_RATE, true);
+    audio_resampler_reset(AUDIO_CORE_SAMPLE_RATE);
 
     // Frame buffers go to PSRAM on purpose: each is 150 KiB and there's not
     // enough INTERNAL DRAM left for them PLUS GBA EWRAM (288 KiB) + struct GBA
