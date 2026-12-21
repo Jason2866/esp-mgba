@@ -229,6 +229,9 @@ static _Atomic bool s_show_fps;
 static _Atomic bool s_scale_linear = true;
 static _Atomic uint8_t s_game_scale;
 static _Atomic size_t s_rom_list_offset;
+// Gamepad cursor in the ROM list (absolute index); shown after the first pad input.
+static _Atomic size_t s_rom_cursor;
+static _Atomic bool s_rom_cursor_visible;
 static _Atomic uint8_t s_state_slot;
 static SemaphoreHandle_t s_ui_lock;
 static QueueHandle_t s_rom_queue;
@@ -852,13 +855,19 @@ static void draw_rom_menu(bool scanning)
     }
     size_t remaining = count > offset ? count - offset : 0;
     size_t visible = remaining < ROM_VISIBLE_MAX ? remaining : ROM_VISIBLE_MAX;
+    bool cursor_visible = atomic_load(&s_rom_cursor_visible);
+    size_t cursor = atomic_load(&s_rom_cursor);
     for (size_t i = 0; i < visible; ++i) {
         int y = 96 + (int)i * 44;
         size_t rom_index = offset + i;
+        bool selected = cursor_visible && rom_index == cursor;
         char size_text[12];
         format_rom_size(s_roms[rom_index].size, size_text, sizeof(size_text));
-        fill_rect(80, y, s_lcd_width - 160, 34, RGB565(28, 68 + i * 10, 82));
-        draw_border(80, y, s_lcd_width - 160, 34, RGB565(190, 210, 210));
+        fill_rect(80, y, s_lcd_width - 160, 34, selected ? RGB565(64, 118, 148) : RGB565(28, 68 + i * 10, 82));
+        draw_border(80, y, s_lcd_width - 160, 34, selected ? RGB565(255, 222, 96) : RGB565(190, 210, 210));
+        if (selected) {
+            draw_border(78, y - 2, s_lcd_width - 156, 38, RGB565(255, 222, 96));
+        }
         draw_text(98, y + 8, path_basename(s_roms[rom_index].path), RGB565(242, 248, 236), 2, s_lcd_width - 286);
         fill_rect(s_lcd_width - 174, y + 4, 84, 26, RGB565(22, 42, 50));
         draw_text(s_lcd_width - 164, y + 10, size_text, RGB565(238, 230, 168), 2, 72);
@@ -878,7 +887,7 @@ static void draw_rom_menu(bool scanning)
         fill_rect(120, 180, s_lcd_width - 240, 60, RGB565(96, 32, 32));
         if (!scanning && atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
             draw_text(148, 194, "SCAN FAILED", RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
-            draw_text(148, 216, "TAP TO RETRY", RGB565(255, 235, 220), 2, s_lcd_width - 296);
+            draw_text(148, 216, "TAP OR PRESS A TO RETRY", RGB565(255, 235, 220), 2, s_lcd_width - 296);
         } else {
             draw_text(148, 202, scanning ? "SCANNING ROMS..." : "ROM NOT FOUND",
                       RGB565(255, 235, 220), FONT_SCALE, s_lcd_width - 296);
@@ -3011,6 +3020,83 @@ static uint32_t map_usb_pad_to_gba_keys(uint32_t pad, bool *menu_pressed)
     return keys;
 }
 
+#define PAD_REPEAT_DELAY_US 400000
+#define PAD_REPEAT_RATE_US  80000
+
+// ROM list navigation with a USB gamepad. Returns the ROM to start, or SIZE_MAX.
+static size_t rom_menu_handle_pad(uint32_t pad, uint32_t *last_pad, int64_t *repeat_at_us, int64_t now_us)
+{
+    const uint32_t nav = USB_PAD_UP | USB_PAD_DOWN | USB_PAD_LEFT | USB_PAD_RIGHT | USB_PAD_L1 | USB_PAD_R1;
+    const uint32_t confirm = USB_PAD_SOUTH | USB_PAD_EAST | USB_PAD_START;
+    uint32_t pressed = pad & ~*last_pad;
+    *last_pad = pad;
+
+    uint32_t step = 0;
+    if (pressed & nav) {
+        step = pressed & nav;
+        *repeat_at_us = now_us + PAD_REPEAT_DELAY_US;
+    } else if ((pad & nav) && now_us >= *repeat_at_us) {
+        step = pad & nav;
+        *repeat_at_us = now_us + PAD_REPEAT_RATE_US;
+    }
+    if (!step && !(pressed & confirm)) {
+        return SIZE_MAX;
+    }
+
+    if (atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
+        if (pressed & confirm) {
+            atomic_store(&s_rom_scan_retry, true);
+            draw_rom_menu(true);
+        }
+        return SIZE_MAX;
+    }
+
+    size_t count = atomic_load(&s_rom_count);
+    if (count == 0) {
+        return SIZE_MAX;
+    }
+    size_t offset = atomic_load(&s_rom_list_offset);
+    if (offset >= count) {
+        offset = 0;
+    }
+    size_t cursor = atomic_load(&s_rom_cursor);
+
+    // The first input only shows the cursor, on the page that is shown.
+    if (!atomic_load(&s_rom_cursor_visible) || cursor < offset || cursor >= offset + ROM_VISIBLE_MAX ||
+            cursor >= count) {
+        cursor = offset;
+        atomic_store(&s_rom_cursor, cursor);
+        atomic_store(&s_rom_cursor_visible, true);
+        draw_rom_menu(!atomic_load(&s_rom_scan_done));
+        return SIZE_MAX;
+    }
+
+    if (pressed & confirm) {
+        return cursor;
+    }
+
+    if (step & USB_PAD_UP) {
+        cursor = cursor > 0 ? cursor - 1 : count - 1;
+        offset = (cursor / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX;
+    } else if (step & USB_PAD_DOWN) {
+        cursor = cursor + 1 < count ? cursor + 1 : 0;
+        offset = (cursor / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX;
+    } else {
+        // Whole pages, like the touch arrows: same row on the new page.
+        size_t row = cursor - offset;
+        if (step & (USB_PAD_LEFT | USB_PAD_L1)) {
+            offset = offset > 0 ? offset - ROM_VISIBLE_MAX : ((count - 1) / ROM_VISIBLE_MAX) * ROM_VISIBLE_MAX;
+        } else {
+            offset = offset + ROM_VISIBLE_MAX < count ? offset + ROM_VISIBLE_MAX : 0;
+        }
+        cursor = offset + row < count ? offset + row : count - 1;
+    }
+    atomic_store(&s_rom_cursor, cursor);
+    atomic_store(&s_rom_list_offset, offset);
+    draw_rom_menu(!atomic_load(&s_rom_scan_done));
+    return SIZE_MAX;
+}
+
 static void touch_task(void *arg)
 {
     (void)arg;
@@ -3022,9 +3108,14 @@ static void touch_task(void *arg)
     ui_mode_t last_ui_mode = atomic_load(&s_ui_mode);
     bool last_rom_menu_ready = atomic_load(&s_rom_menu_ready);
     int64_t ui_guard_until_us = 0;
+    uint32_t last_pad = 0;
+    int64_t pad_repeat_at_us = 0;
     while (true) {
         if (s_touch_irq_mode) {
-            TickType_t wait_ticks = last_keys ? pdMS_TO_TICKS(TOUCH_RELEASE_POLL_MS) : portMAX_DELAY;
+            // The USB gamepad raises no touch interrupt: outside the game keep polling it.
+            TickType_t wait_ticks = last_keys ? pdMS_TO_TICKS(TOUCH_RELEASE_POLL_MS)
+                                    : atomic_load(&s_ui_mode) == UI_MODE_ROM_SELECT ? pdMS_TO_TICKS(TOUCH_POLL_MS)
+                                    : portMAX_DELAY;
             ulTaskNotifyTake(pdTRUE, wait_ticks);
         }
 
@@ -3044,6 +3135,8 @@ static void touch_task(void *arg)
             ui_guard_until_us = now_us + (int64_t)TOUCH_UI_GUARD_MS * 1000;
             last_rom_index = SIZE_MAX;
             last_menu_cmd = EMU_CMD_NONE;
+            // Buttons still held from the previous screen do not count as presses.
+            last_pad = usb_gamepad_get_buttons();
         }
         last_ui_mode = ui_mode;
         last_rom_menu_ready = rom_menu_ready;
@@ -3148,6 +3241,15 @@ static void touch_task(void *arg)
                         }
                     }
                 }
+            }
+        }
+
+        if (ui_mode == UI_MODE_ROM_SELECT && rom_menu_ready && selected_rom == SIZE_MAX) {
+            uint32_t pad = usb_gamepad_get_buttons();
+            if (in_ui_guard) {
+                last_pad = pad;
+            } else {
+                selected_rom = rom_menu_handle_pad(pad, &last_pad, &pad_repeat_at_us, now_us);
             }
         }
 
