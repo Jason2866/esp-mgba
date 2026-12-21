@@ -37,6 +37,10 @@ enum {
 
 static _Atomic int s_state = PROF_IDLE;
 static _Atomic uint32_t s_request_seconds;
+
+#define PROF_BENCH_DEFAULT_FRAMES 1500
+#define PROF_BENCH_MAX_FRAMES 100000
+static _Atomic uint32_t s_bench_frames;  // armed by the bench command, taken at the next game start
 static int64_t s_end_us;
 
 static uint16_t *s_buckets;
@@ -185,10 +189,18 @@ static void handle_command(char *line)
         } else {
             printf("PROF busy\n");
         }
+    } else if (strcmp(cmd, "bench") == 0) {
+        char *arg = strtok(NULL, " \t");
+        long frames = arg ? strtol(arg, NULL, 10) : PROF_BENCH_DEFAULT_FRAMES;
+        if (frames < 1 || frames > PROF_BENCH_MAX_FRAMES) {
+            frames = PROF_BENCH_DEFAULT_FRAMES;
+        }
+        atomic_store(&s_bench_frames, (uint32_t)frames);
+        printf("BENCH armed: %ld frames from the next game start, keys ignored\n", frames);
     } else if (strcmp(cmd, "intr") == 0) {
         esp_intr_dump(stdout);
     } else if (strcmp(cmd, "help") == 0) {
-        printf("commands: prof [seconds] | intr | help\n");
+        printf("commands: prof [seconds] | bench [frames] | intr | help\n");
     } else {
         printf("unknown command: %s (try help)\n", cmd);
     }
@@ -225,6 +237,11 @@ static void console_task(void *arg)
             line[len++] = (char)ch;
         }
     }
+}
+
+uint32_t profiler_bench_take(void)
+{
+    return atomic_exchange(&s_bench_frames, 0);
 }
 
 void profiler_console_start(void)

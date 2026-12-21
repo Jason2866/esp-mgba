@@ -3606,6 +3606,13 @@ static void emu_task(void *arg)
         uint32_t perf_frames = 0;
         uint64_t perf_busy0 = g_gba_thread_busy_us, perf_wait0 = g_gba_thread_wait_us;
         uint8_t perf_seconds = 0;
+        // Benchmark (console command "bench"): the first frames after the start
+        // are the same work every time when no key reaches the game, so this
+        // compares builds exactly.
+        const uint32_t bench_target = profiler_bench_take();
+        int64_t bench_run_us = 0;
+        uint32_t bench_frames = 0;
+        bool bench_keys = false;
         uint8_t requested_frameskip = atomic_load(&s_frameskip);
         uint8_t effective_frameskip = requested_frameskip;
         uint8_t auto_fskip_stable_seconds = 0;
@@ -3797,6 +3804,10 @@ static void emu_task(void *arg)
                 last_video_buffer = s_active_framebuffer;
             }
             uint32_t keys = atomic_load(&s_keys) | map_usb_pad_to_gba_keys(usb_gamepad_get_buttons(), NULL);
+            if (bench_frames < bench_target) {
+                bench_keys |= keys != 0;
+                keys = 0; // the benchmark frames run without input, so every run is the same
+            }
             if (keys != last_emu_keys) {
                 core->setKeys(core, keys);
                 last_emu_keys = keys;
@@ -3804,8 +3815,18 @@ static void emu_task(void *arg)
             profiler_poll();
             int64_t run_start_us = esp_timer_get_time();
             core->runFrame(core);
-            perf_run_us += esp_timer_get_time() - run_start_us;
+            int64_t run_us = esp_timer_get_time() - run_start_us;
+            perf_run_us += run_us;
             ++perf_frames;
+            if (bench_frames < bench_target) {
+                bench_run_us += run_us;
+                if (++bench_frames == bench_target) {
+                    ESP_LOGW(TAG, "GBA bench: first %u frames took %.1f ms emulation (%.3f ms per frame)%s",
+                             (unsigned)bench_target, (double)bench_run_us / 1000.0,
+                             (double)bench_run_us / 1000.0 / bench_target,
+                             bench_keys ? ", keys ignored" : "");
+                }
+            }
             ++frame_count;
             ++frames_this_second;
             if (--display_countdown == 0) {
