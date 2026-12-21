@@ -53,7 +53,7 @@
 #define DEFAULT_GBA_SCALE  2
 #define MIN_GBA_SCALE      1
 #define MAX_GBA_SCALE      3
-#define GBA_FPS            60
+#define GBA_FRAME_US       16743  // 280896 cycles / 16777216 Hz
 #define DEFAULT_FRAMESKIP  1
 #define MAX_FRAMESKIP      5
 #define DISPLAY_FRAME_DIV  1
@@ -735,7 +735,7 @@ static void draw_menu_button(const menu_button_t *btn)
     uint16_t fill = btn->color;
     if (btn->cmd == EMU_CMD_TOGGLE_FAST) {
         bool fast = atomic_load(&s_fast_forward);
-        snprintf(state_label, sizeof(state_label), "FAST %s", fast ? "ON" : "OFF");
+        snprintf(state_label, sizeof(state_label), "%s", fast ? "MAX" : "60 FPS");
         label = state_label;
         fill = fast ? RGB565(48, 126, 62) : RGB565(118, 88, 34);
     } else if (btn->cmd == EMU_CMD_TOGGLE_AUDIO) {
@@ -3400,6 +3400,46 @@ static void touch_task(void *arg)
     }
 }
 
+// Frame pacing to the microsecond. The FreeRTOS tick here is 10 ms, too coarse
+// for 16.7 ms frames: vTaskDelay() kept the average right but let single frames
+// come 10 ms early or late. A one-shot esp_timer wakes the task instead; the
+// task blocks meanwhile, so the wait costs no CPU time.
+static SemaphoreHandle_t s_pace_sem;
+static esp_timer_handle_t s_pace_timer;
+
+static void pace_timer_cb(void *arg)
+{
+    (void)arg;
+    xSemaphoreGive(s_pace_sem);
+}
+
+// Blocks for about delay_us. Returns false if it did not wait.
+static bool pace_wait_us(int64_t delay_us)
+{
+    if (delay_us < 100) {
+        return false;
+    }
+    if (!s_pace_timer) {
+        s_pace_sem = xSemaphoreCreateBinary();
+        const esp_timer_create_args_t args = {
+            .callback = pace_timer_cb,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "pace",
+        };
+        if (!s_pace_sem || esp_timer_create(&args, &s_pace_timer) != ESP_OK) {
+            s_pace_timer = NULL;
+            vTaskDelay(pdMS_TO_TICKS((delay_us + 999) / 1000));  // fallback: tick resolution
+            return true;
+        }
+    }
+    xSemaphoreTake(s_pace_sem, 0);  // drop a stale wakeup
+    if (esp_timer_start_once(s_pace_timer, (uint64_t)delay_us) != ESP_OK) {
+        return false;
+    }
+    xSemaphoreTake(s_pace_sem, portMAX_DELAY);
+    return true;
+}
+
 static void emu_task(void *arg)
 {
     (void)arg;
@@ -3598,7 +3638,9 @@ static void emu_task(void *arg)
         redraw_game_screen();
         ESP_LOGW(TAG, "GBA core running: %s", path_basename(s_loaded_rom_path[0] ? s_loaded_rom_path : rom_path));
 
-        const int64_t frame_us = 1000000 / GBA_FPS;
+        // The GBA shows 59.73 frames per second (280896 cycles at 16.78 MHz),
+        // not 60: pacing to that rate also matches the sound the game makes.
+        const int64_t frame_us = GBA_FRAME_US;
         uint32_t frame_count = 0;
         uint32_t frames_this_second = 0;
         // Performance log: average emulation time per frame (independent of pacing).
@@ -3889,13 +3931,9 @@ static void emu_task(void *arg)
             bool yielded_to_idle = false;
             if (!atomic_load(&s_fast_forward)) {
                 next_frame += frame_us;
-                int64_t delay_us = next_frame - now;
+                int64_t delay_us = next_frame - esp_timer_get_time();
                 if (delay_us > 0) {
-                    TickType_t delay_ticks = pdMS_TO_TICKS((delay_us + 999) / 1000);
-                    if (delay_ticks > 0) {
-                        vTaskDelay(delay_ticks);
-                        yielded_to_idle = true;
-                    }
+                    yielded_to_idle = pace_wait_us(delay_us);
                 } else {
                     next_frame = esp_timer_get_time();
                     if ((frame_count & 0x0f) == 0) {
