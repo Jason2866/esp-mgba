@@ -1,0 +1,10 @@
+# ESP-IDF 6.1.1 calls esp_ocode_calib_init() in pmu_init() after a power-on reset.
+# That is before the PSRAM is set up, but with CONFIG_SPIRAM_XIP_FROM_PSRAM the
+# code outside of internal RAM is there: every start began with a CPU_LOCKUP_RESET,
+# and the calibration was left out in the second try. ESP-IDF keeps pmu_init()
+# itself in internal RAM, but not this. Its branch release/v6.1 has the same fix by
+# now: remove this file with the update to the version after 6.1.1.
+[mapping:ocode_init_noflash]
+archive: libesp_hw_support.a
+entries:
+    ocode_init (noflash)
