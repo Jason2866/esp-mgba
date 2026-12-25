@@ -4,13 +4,13 @@
  *
  * Translated code is exact: at every point where the interpreter would take an
  * event, it leaves with the state and the cycle count the interpreter would
- * have there. -DMGBA_NO_JIT leaves it out; without memory for it, or on other
- * hosts, the interpreter does everything.
+ * have there. Without memory for it, without the block cache or on other hosts,
+ * the interpreter does everything.
  */
 #ifndef ARM_JIT_H
 #define ARM_JIT_H
 
-#if defined(__riscv) && !defined(MGBA_NO_JIT) && !defined(MGBA_BLOCK_PROFILE) && !defined(MGBA_DISABLE_BLOCKCACHE)
+#if defined(__riscv) && !defined(MGBA_BLOCK_PROFILE) && !defined(MGBA_DISABLE_BLOCKCACHE)
 #define MGBA_JIT 1
 #endif
 

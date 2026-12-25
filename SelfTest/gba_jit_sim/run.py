@@ -27,7 +27,7 @@ VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", 
 
 
 # What they have to match: without native mixer and without block cache
-REFERENCE = {"interpreter": ["-DMGBA_DISABLE_BLOCKCACHE", "-DMGBA_NO_JIT", "-DMGBA_NO_NATIVE_MIXER"]}
+REFERENCE = {"interpreter": ["-DMGBA_DISABLE_BLOCKCACHE", "-DMGBA_NO_NATIVE_MIXER"]}
 
 
 def newest(paths):
