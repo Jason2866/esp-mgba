@@ -69,9 +69,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "${MGBA_DIR}/src/util/vfs/vfs-dirent.c"
         "${CMAKE_CURRENT_LIST_DIR}/rom_cache.c"
         # From Adafruit Retro Metro: block cache and ARM to RISC-V translator
-        # (-DMGBA_DISABLE_BLOCKCACHE leaves out both), native code for hot guest
-        # loops: MP2K sound mixer and BIOS division
-        "${MGBA_DIR}/src/arm/arm_native.c"
+        # and native code for hot guest loops: MP2K sound mixer and BIOS division
         "${MGBA_DIR}/src/arm/arm_blockcache.c"
         "${MGBA_DIR}/src/arm/arm_jit.c"
         "${MGBA_DIR}/src/arm/arm_mixer.c"

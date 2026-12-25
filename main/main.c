@@ -41,7 +41,6 @@
 #include <mgba/core/interface.h>
 #include <mgba/gba/core.h>
 #include <mgba/internal/gba/input.h>
-#include "thirdparty/mgba/src/arm/arm_jit.h"
 
 #include "rom_cache.h"
 #include "profiler.h"
@@ -248,6 +247,9 @@ static struct mCore *s_thread_frames_core;
 bool GBACoreUsesThreadRenderer(struct mCore *core);
 extern uint64_t g_gba_thread_busy_us, g_gba_thread_wait_us;  // thread-renderer.c
 const void *GBACoreLatestFrame(struct mCore *core);
+void GBACoreDrawNextFrame(struct mCore *core, bool draw);
+void GBACoreWaitForDrawing(struct mCore *core);
+static void request_render_frame(void);
 static SemaphoreHandle_t s_frame_lock;
 static TaskHandle_t s_render_task_handle;
 static uint16_t *s_lcd_fb;
@@ -1136,6 +1138,17 @@ static void redraw_game_screen(void)
     }
     if (atomic_load(&s_game_scale) < MAX_GBA_SCALE) {
         draw_buttons();
+    }
+}
+
+// MAX speed: waits until the newest picture is drawn and the display is done with
+// the one before, and hands it over.
+static void show_finished_frame(void)
+{
+    GBACoreWaitForDrawing(s_thread_frames_core);
+    if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
+        xSemaphoreGive(s_frame_lock);
+        request_render_frame();
     }
 }
 
@@ -3564,11 +3577,6 @@ static void emu_task(void *arg)
             continue;
         }
         ESP_LOGI(TAG, "mGBA core initialized");
-        // After the core has its IWRAM in internal RAM, before the ROM takes the
-        // free PSRAM. Without memory for it the game runs as well, only slower.
-        if (!ARMJitInit()) {
-            ESP_LOGW(TAG, "GBA translator off");
-        }
 
         apply_runtime_options(core);
         core->opts.mute = !atomic_load(&s_audio_enabled);
@@ -3611,7 +3619,6 @@ static void emu_task(void *arg)
             update_status("ROM load failed");
             audio_codec_set_enabled(false);
             core->deinit(core);
-            ARMJitDeinit();
             continue;
         }
         ESP_LOGI(TAG, "ROM loaded");
@@ -3680,6 +3687,9 @@ static void emu_task(void *arg)
         int64_t fps_time = esp_timer_get_time();
         int64_t next_frame = fps_time;
         int64_t last_idle_yield = fps_time;
+        int64_t real_time_us = fps_time;  // MAX speed: when the console would begin the next frame
+        uint32_t frames_since_picture = 0;
+        bool picture_pending = false;
         bool return_to_rom_menu = false;
         mColor *last_video_buffer = NULL;
         uint32_t last_emu_keys = UINT32_MAX;
@@ -3873,6 +3883,23 @@ static void emu_task(void *arg)
             }
             profiler_poll();
             int64_t run_start_us = esp_timer_get_time();
+            // MAX speed: as fast as the pictures can be drawn and shown, none is
+            // drawn for nothing. Only where that would be slower than the real
+            // console, pictures are left out.
+            const bool max_speed = atomic_load(&s_fast_forward) && s_thread_frames_core;
+            bool draw_this = false;
+            if (max_speed) {
+                ++frames_since_picture;
+                int64_t behind_us = run_start_us - real_time_us;
+                if (behind_us > 100000) { // a pause
+                    real_time_us = run_start_us;
+                    behind_us = 0;
+                }
+                draw_this = frames_since_picture >= display_interval &&
+                            (behind_us < frame_us || frames_since_picture > MAX_FRAMESKIP);
+                real_time_us = (behind_us < 0 ? run_start_us : real_time_us) + frame_us;
+                GBACoreDrawNextFrame(core, draw_this);
+            }
             core->runFrame(core);
             int64_t run_us = esp_timer_get_time() - run_start_us;
             perf_run_us += run_us;
@@ -3888,7 +3915,18 @@ static void emu_task(void *arg)
             }
             ++frame_count;
             ++frames_this_second;
-            if (--display_countdown == 0) {
+            if (max_speed) {
+                if (draw_this) {
+                    picture_pending = true;
+                    frames_since_picture = 0;
+                }
+                // Core 1 has the time of the frames that aren't drawn
+                if (picture_pending && frames_since_picture + 1 >= display_interval) {
+                    show_finished_frame();
+                    picture_pending = false;
+                }
+                display_countdown = display_interval;
+            } else if (--display_countdown == 0) {
                 request_render_frame();
                 display_countdown = display_interval;
             }
@@ -3990,7 +4028,6 @@ static void emu_task(void *arg)
             xSemaphoreGive(s_frame_lock);
         }
         core->deinit(core);
-        ARMJitDeinit();
         release_rom_buffer();
     }
 }

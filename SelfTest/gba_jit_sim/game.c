@@ -54,14 +54,6 @@ int main(int argc, char** argv) {
 	uint32_t seed = (uint32_t)atoi(argv[3]) | 1;
 	setvbuf(stdout, NULL, _IOLBF, 1024);
 
-	// In the firmware's order: the JIT takes its memory first
-#ifdef MGBA_JIT
-	g_arm_mixer_native = translate;
-	if (translate && !ARMJitInit()) {
-		puts("no memory for the JIT");
-		return 2;
-	}
-#endif
 	if (!rom_cache_init(argv[0], ROM_CACHE_BYTES)) {
 		puts("can't load the game");
 		return 2;
@@ -117,8 +109,8 @@ int main(int argc, char** argv) {
 #ifdef MGBA_JIT
 	if (translate) {
 		const struct ARMJitStats* j = &g_arm_jit_stats;
-		printf("jit: %lu blocks of %lu bytes, %lu in internal RAM, which was emptied %lu times\n",
-		       (unsigned long)j->slowBlocks, (unsigned long)(j->slowBlocks ? j->slowBytes / j->slowBlocks : 0),
+		printf("jit: %.2f%% stepped, %lu blocks of %lu bytes, %lu in internal RAM, which was emptied %lu times\n",
+		       100.0 * j->stepped / (280896.0 * frames), (unsigned long)j->slowBlocks, (unsigned long)(j->slowBlocks ? j->slowBytes / j->slowBlocks : 0),
 		       (unsigned long)j->fastBlocks, (unsigned long)j->fastFlushes);
 	}
 #endif

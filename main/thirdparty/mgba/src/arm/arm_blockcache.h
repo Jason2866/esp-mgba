@@ -1,10 +1,14 @@
 /* Copyright (c) 2026
- * Direct-threaded basic block cache (Stage 1) for mGBA ARM/Thumb core.
+ * The blocks of the guest's code, and the loop that runs them translated.
  */
 #ifndef ARM_BLOCKCACHE_H
 #define ARM_BLOCKCACHE_H
 
 #include <mgba-util/common.h>
+
+#if defined(MGBA_DISABLE_BLOCKCACHE) && !defined(MGBA_JIT_SIM)
+#error Games always run translated. Only SelfTest/gba_jit_sim interprets them, to compare.
+#endif
 
 #ifndef MGBA_DISABLE_BLOCKCACHE
 

@@ -26,10 +26,14 @@ for other buttons in the games `--seed`.
 | test | compared |
 | --- | --- |
 | `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
-| `jumps`: pieces of code in four ROM pages, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
+| `jumps`: pieces of code in ROM pages, the ROM's mirrors, the BIOS, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed, while the RAM code counts as rewritten at every fifth event; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
 | `gpio`: a loop through the instructions that the GPIO port's registers happen to be, which it changes each time | registers, flags and time at every event, against single steps of the interpreter |
 | games with random buttons, no BIOS file; states are loaded four times and the game is reset once | save state, picture and all sound, every 10 frames |
+
+Games on the board always run translated; the interpreter is only built here, as the
+reference. For each game `stepped` is the share of the time that passed outside of
+translated code: mostly the last few instructions before an event.
 
 Each game runs three times: in the pure interpreter without block cache and native
 mixer, translated (`normal`), and translated with little internal RAM and a small ROM

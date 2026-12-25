@@ -1,8 +1,8 @@
 /* Copyright (c) 2026
  * Native versions of hot loops in the GBA BIOS (the real one, loaded from the
- * SD card), from Adafruit Retro Metro. The interpreter runs them where the
- * BIOS holds exactly these loops (see arm_blockcache.h); they do what the interpreter does, instruction for instruction, cycle
- * for cycle. -DMGBA_NO_NATIVE_BIOS leaves them out.
+ * SD card), from Adafruit Retro Metro. The block cache runs them where
+ * the BIOS holds exactly these loops; they do what the guest's code does,
+ * instruction for instruction, cycle for cycle. -DMGBA_NO_NATIVE_BIOS leaves them out.
  */
 #ifndef ARM_BIOS_H
 #define ARM_BIOS_H

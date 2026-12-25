@@ -23,7 +23,7 @@ ARCH = ["-march=rv32imac_zicsr_zifencei", "-mabi=ilp32"]
 JOBS = max(1, (os.cpu_count() or 2) - 1)
 
 # The second one has little internal RAM for hot code and empties it all the time
-VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
+VARIANTS = {"normal": [], "stress": ["-DMGBA_JIT_FAST_BYTES=24576", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
 
 
 # What they have to match: without native mixer and without block cache
@@ -35,7 +35,10 @@ def newest(paths):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600, **kw)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 1, "", "no end after ten minutes: " + " ".join(cmd))
 
 
 def check(result, what):

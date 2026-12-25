@@ -413,6 +413,10 @@ static void GBAVideoThreadRendererPutPixels(struct GBAVideoRenderer* renderer, s
 	r->backend->putPixels(r->backend, stride, pixels);
 }
 
+void GBAVideoThreadRendererWait(struct GBAVideoThreadRenderer* r) {
+	_sync(r);
+}
+
 const mColor* GBAVideoThreadRendererLatestFrame(struct GBAVideoThreadRenderer* r) {
 	int latest = __atomic_load_n(&r->latest, __ATOMIC_SEQ_CST);
 	if (latest < 0 || !r->ring) {

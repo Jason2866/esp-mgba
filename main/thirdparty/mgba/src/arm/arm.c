@@ -7,7 +7,6 @@
 
 #include <mgba/internal/arm/isa-arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
-#include "arm_native.h"
 #include <mgba/internal/arm/isa-thumb.h>
 #include "arm_blockcache.h"
 
@@ -313,7 +312,9 @@ static inline void ThumbStepNoCache(struct ARMCore* cpu) {
 }
 #endif
 
-MGBA_HOT void ARMRun(struct ARMCore* cpu) {
+// One instruction: for code that can't be translated (the GPIO port, video memory)
+// and for the debugger
+void ARMRun(struct ARMCore* cpu) {
 	while (cpu->cycles >= cpu->nextEvent) {
 		cpu->irqh.processEvents(cpu);
 	}
@@ -340,34 +341,16 @@ MGBA_HOT void ARMRun(struct ARMCore* cpu) {
 	}
 }
 
-MGBA_HOT void ARMRunLoop(struct ARMCore* cpu) {
+void ARMRunLoop(struct ARMCore* cpu) {
 #ifndef MGBA_DISABLE_BLOCKCACHE
 	ARMBlockCacheRunLoop(cpu);
 #else
-#ifdef MGBA_ROM_CACHE
-	if (__builtin_expect(!g_rom_cache_check_mask, 1)) {
+	// Only SelfTest/gba_jit_sim runs games this way, to have something to compare with
+	while (cpu->cycles < cpu->nextEvent) {
 		if (cpu->executionMode == MODE_THUMB) {
-			while (cpu->cycles < cpu->nextEvent) {
-				ThumbStepNoCache(cpu);
-			}
-		} else {
-			while (cpu->cycles < cpu->nextEvent) {
-				ARMStepNoCache(cpu);
-				ARM_NATIVE_CHECK(cpu);
-			}
-		}
-		cpu->irqh.processEvents(cpu);
-		return;
-	}
-#endif
-	if (cpu->executionMode == MODE_THUMB) {
-		while (cpu->cycles < cpu->nextEvent) {
 			ThumbStep(cpu);
-		}
-	} else {
-		while (cpu->cycles < cpu->nextEvent) {
+		} else {
 			ARMStep(cpu);
-			ARM_NATIVE_CHECK(cpu);
 		}
 	}
 	cpu->irqh.processEvents(cpu);

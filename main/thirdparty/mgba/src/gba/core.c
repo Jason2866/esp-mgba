@@ -907,6 +907,21 @@ const void* GBACoreLatestFrame(struct mCore* core) {
 	return NULL;
 }
 
+void GBACoreDrawNextFrame(struct mCore* core, bool draw) {
+	struct GBA* gba = core->board;
+	gba->video.frameskipCounter = draw ? 0 : 1;
+}
+
+void GBACoreWaitForDrawing(struct mCore* core) {
+#if MGBA_THREAD_RENDER
+	if (GBACoreUsesThreadRenderer(core)) {
+		GBAVideoThreadRendererWait(&((struct GBACore*) core)->threadRenderer);
+	}
+#else
+	UNUSED(core);
+#endif
+}
+
 static void _GBACoreStep(struct mCore* core) {
 	ARMRun(core->cpu);
 }
