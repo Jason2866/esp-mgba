@@ -38,7 +38,8 @@ void ARMNativeTryRun(struct ARMCore* cpu);
 #endif
 
 #ifdef MGBA_NATIVE_MIXER
-#define ARM_NATIVE_MIXER_TARGET(W) ((W) == ARM_MIXER_WORD0 || (W) == ARM_MIXER_WORD1)
+#define ARM_NATIVE_MIXER_TARGET(W) \
+	((W) == ARM_MIXER_WORD_START || (W) == ARM_MIXER_WORD_INNER || (W) == ARM_MIXER_WORD_FIXED)
 #else
 #define ARM_NATIVE_MIXER_TARGET(W) 0
 #endif

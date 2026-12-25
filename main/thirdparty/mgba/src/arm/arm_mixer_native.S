@@ -2,7 +2,8 @@
  * The sample loop of the MP2K sound mixer ("SoundMainRAM"), which most GBA
  * games copy to IWRAM, translated to RISC-V by hand: one guest instruction
  * after the other, guest registers in host registers, guest cycles counted
- * exactly, an event check on every backward branch. Memory goes through inline
+ * exactly. On every backward branch it leaves if an event could come due in the
+ * next round. Memory goes through inline
  * fast paths with a check, and through the core otherwise. arm_mixer.c calls
  * it; labels and comments use the addresses it has in Spyro (03000f34...).
  *
@@ -120,6 +121,8 @@ ARMMixerNative:
   lw LR, 56(CPU)
   lw CYC, CPU_CYCLES(CPU)
   lw NEXT, CPU_NEXT_EVENT(CPU)
+  lw t1, CTX_MARGIN(CTX)
+  sub NEXT, NEXT, t1
   lw WINLO, CTX_WINLO(CTX)
   lw WINLEN, CTX_WINLEN(CTX)
   lw WINADJ, CTX_WINADJ(CTX)
@@ -269,6 +272,8 @@ leave:
   lw a1, 60(sp)
   lw CYC, CPU_CYCLES(CPU)
   lw NEXT, CPU_NEXT_EVENT(CPU)
+  lw t1, CTX_MARGIN(CTX)
+  sub NEXT, NEXT, t1
   lw a7, 72(sp)
   lw t4, 76(sp)
   lw t5, 80(sp)

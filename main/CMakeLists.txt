@@ -73,6 +73,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "${MGBA_DIR}/src/arm/arm_native.c"
         "${MGBA_DIR}/src/arm/arm_mixer.c"
         "${MGBA_DIR}/src/arm/arm_mixer_native.S"
+        "${MGBA_DIR}/src/arm/arm_mixer_stereo.S"
         "${MGBA_DIR}/src/arm/arm_bios.c"
         # Draws the GBA picture on core 1 (from Adafruit Retro Metro)
         "${MGBA_DIR}/src/gba/renderers/thread-renderer.c"

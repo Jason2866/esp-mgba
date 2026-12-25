@@ -42,7 +42,9 @@ NATIVE_HOT void ARMNativeTryRun(struct ARMCore* cpu) {
 			if (at == ARM_MIXER_NONE) {
 				return;
 			}
-			ARMMixerRun(cpu, at);
+			if (!ARMMixerRun(cpu, at)) {
+				return; // an event is too close: it has to come at its exact instruction
+			}
 			break;
 		}
 #endif
