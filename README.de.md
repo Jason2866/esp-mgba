@@ -37,7 +37,7 @@ Standardkonfiguration:
 - Flash: 16 MB
 - PSRAM: Octal PSRAM 250 MHz
 - Peripherie: RGB-LCD, I2C-Touchscreen, SDMMC-SD-Karte, ES8389-Audio-Codec
-- ESP-IDF: `>= 6.1.0`
+- ESP-IDF: `>= 6.2.0`
 
 ## Release flashen
 

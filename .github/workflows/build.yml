@@ -31,10 +31,13 @@ jobs:
 
       - name: Collect firmware artifacts
         run: |
+          # This platform doesn't make a factory image itself
+          uv pip install --system "esptool>=5"
           mkdir -p firmware
-          find .pio/build -name "firmware.factory.bin" | while read f; do
-            cp "$f" "firmware/firmware.factory.bin"
-          done
+          cd .pio/build/esp32s31korvo1
+          esptool --chip esp32s31 merge-bin -o "$GITHUB_WORKSPACE/firmware/firmware.factory.bin" \
+            --flash-mode dio --flash-freq 80m --flash-size 16MB \
+            0x2000 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v7
