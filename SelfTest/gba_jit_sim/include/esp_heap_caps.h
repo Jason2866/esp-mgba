@@ -1,5 +1,4 @@
-// One heap for everything. SIM_INTERNAL is the largest free block of internal
-// RAM the core is told about; it decides how much the JIT takes for hot code.
+// One heap for everything
 #pragma once
 #ifndef __APPLE__
 #include <malloc.h>
@@ -23,10 +22,6 @@ static inline void* memalign(size_t align, size_t size) {
 #define MALLOC_CAP_32BIT 16
 #define MALLOC_CAP_DEFAULT 32
 
-#ifndef SIM_INTERNAL
-#define SIM_INTERNAL 46000
-#endif
-
 #define heap_caps_malloc(size, caps) malloc(size)
 #define heap_caps_calloc(n, size, caps) calloc(n, size)
 #define heap_caps_realloc(p, size, caps) realloc(p, size)
@@ -35,7 +30,7 @@ static inline void* memalign(size_t align, size_t size) {
 #define heap_caps_aligned_alloc(align, size, caps) memalign(align, size)
 #define heap_caps_free(p) free(p)
 #define heap_caps_aligned_free(p) free(p)
-#define heap_caps_get_largest_free_block(caps) ((size_t)SIM_INTERNAL)
+#define heap_caps_get_largest_free_block(caps) ((size_t)1 << 24)
 #define heap_caps_get_free_size(caps) ((size_t)1 << 24)
 
 static inline void* heap_caps_aligned_calloc(size_t align, size_t n, size_t size, uint32_t caps) {

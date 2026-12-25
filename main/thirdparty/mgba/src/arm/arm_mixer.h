@@ -83,7 +83,7 @@ unsigned ARMMixerEntry(unsigned at);
 unsigned ARMMixerCycles(unsigned at);
 
 // Runs it from there until shortly before the next event or until the loop is
-// left. False if the event is too close to begin: the interpreter has to go on,
+// left. False if the event is too close to begin: the loop's own code has to go on,
 // so that the event comes at the right instruction.
 bool ARMMixerRun(struct ARMCore* cpu, unsigned at);
 

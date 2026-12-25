@@ -60,17 +60,26 @@ const mColor* GBAVideoThreadRendererLatestFrame(struct GBAVideoThreadRenderer* r
 // For measuring: the worker's time replaying, and the emulator's time waiting.
 extern uint64_t g_gba_thread_busy_us, g_gba_thread_wait_us;
 
+void GBAVideoThreadRendererWait(struct GBAVideoThreadRenderer* renderer);
+
 // Whether the frontend should take frames from GBACoreLatestFrame().
 bool GBACoreUsesThreadRenderer(struct mCore* core);
 // The newest finished frame of a core drawing on the other core, else NULL.
 const void* GBACoreLatestFrame(struct mCore* core);
+// Between two runFrame() calls: whether the next frame is drawn at all, instead
+// of what the frameskip option says. Counts for that one frame.
+void GBACoreDrawNextFrame(struct mCore* core, bool draw);
+// Until everything that was given to the other core is drawn.
+void GBACoreWaitForDrawing(struct mCore* core);
 
 // The core the worker runs on: the other one (esp-mgba emulates on core 0).
 #ifndef GBA_THREAD_RENDERER_CORE
 #define GBA_THREAD_RENDERER_CORE 1
 #endif
 #ifndef GBA_THREAD_RENDERER_PRIORITY
-#define GBA_THREAD_RENDERER_PRIORITY 5
+// Below the display (4) and the touch panel (5) of main.c, which share the
+// core: drawing can take all of it when the emulator isn't held to 60 fps.
+#define GBA_THREAD_RENDERER_PRIORITY 3
 #endif
 
 CXX_GUARD_END

@@ -1,7 +1,6 @@
 /* Copyright (c) 2026
  * Finds the MP2K mixer's sample loops in IWRAM and runs arm_mixer_native.S or
- * arm_mixer_stereo.S in their place. From Adafruit Retro Metro; also runs
- * from the interpreter (arm_native.c) in builds without the block cache.
+ * arm_mixer_stereo.S in their place. From Adafruit Retro Metro.
  */
 #include "arm_mixer.h"
 #include "arm_blockcache.h"
@@ -342,8 +341,7 @@ IRAM_ATTR bool ARMMixerRun(struct ARMCore* cpu, unsigned at) {
 			pc = loop + s_loops[kind].words * WORD_SIZE_ARM;
 			break;
 	}
-	// Same region and mode as before, so the fetch mapping still holds;
-	// ARMNativeTryRun() refills the prefetch.
+	// Same region and mode as before, so the fetch mapping still holds
 	cpu->gprs[ARM_PC] = (int32_t)(pc + WORD_SIZE_ARM);
 	return true;
 }

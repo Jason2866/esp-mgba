@@ -23,7 +23,7 @@ ARCH = ["-march=rv32imac_zicsr_zifencei", "-mabi=ilp32"]
 JOBS = max(1, (os.cpu_count() or 2) - 1)
 
 # The second one has little internal RAM for hot code and empties it all the time
-VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
+VARIANTS = {"normal": [], "stress": ["-DMGBA_JIT_FAST_BYTES=24576", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
 
 
 # What they have to match: without native mixer and without block cache
@@ -35,7 +35,12 @@ def newest(paths):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600, **kw)
+    except subprocess.TimeoutExpired as e:
+        # What it printed until then, as bytes in spite of text=True
+        out, err = (s.decode(errors="replace") if isinstance(s, bytes) else s or "" for s in (e.stdout, e.stderr))
+        return subprocess.CompletedProcess(cmd, 1, out, err + "no end after ten minutes: " + " ".join(cmd))
 
 
 def check(result, what):
@@ -120,10 +125,14 @@ def differing_words(sim, reference, translated, rom, args, seed, frame):
     states = []
     for elf, translate in ((reference, "0"), (translated, "1")):
         path = os.path.join(BUILD, f"state{translate}-{os.getpid()}-{seed}")
-        run([sim, elf, rom, translate, str(frame + 1), str(seed), str(args.every), str(frame), path])
-        with open(path, "rb") as f:
-            states.append(f.read())
-        os.remove(path)
+        r = run([sim, elf, rom, translate, str(frame + 1), str(seed), str(args.every), str(frame), path])
+        if not r.returncode:
+            with open(path, "rb") as f:
+                states.append(f.read())
+        if os.path.exists(path):
+            os.remove(path)
+        if r.returncode:
+            return [f"    no state to compare, exit code {r.returncode}: " + (r.stderr.strip() or r.stdout.strip()[-500:])]
     a, b = states
     at = [i for i in range(0, len(a), 4) if a[i : i + 4] != b[i : i + 4]]
     lines = [f"    state + {i:#x}: {a[i:i+4][::-1].hex()} {b[i:i+4][::-1].hex()}" for i in at[:12]]

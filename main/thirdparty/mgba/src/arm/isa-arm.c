@@ -8,16 +8,9 @@
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/arm/emitter-arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
-#include "arm_native.h"
 
-#ifdef MGBA_STANDALONE
-#include <esp_attr.h>
-#define MGBA_HOT IRAM_ATTR
-#define MGBA_HOT_DATA DRAM_ATTR
-#else
-#define MGBA_HOT
-#define MGBA_HOT_DATA
-#endif
+// Not in internal RAM: games run translated, and the few instructions that are
+// left to these functions don't need it. It is for the translated code.
 
 #define PSR_USER_MASK   0xF0000000
 #define PSR_PRIV_MASK   0x000000CF
@@ -292,7 +285,7 @@ ATTRIBUTE_NOINLINE static void _neutralS(struct ARMCore* cpu, int32_t d) {
 	currentCycles += cpu->memory.activeNonseqCycles32 - cpu->memory.activeSeqCycles32;
 
 #define DEFINE_INSTRUCTION_ARM(NAME, BODY) \
-	MGBA_HOT static void _ARMInstruction ## NAME (struct ARMCore* cpu, uint32_t opcode) { \
+	static void _ARMInstruction ## NAME (struct ARMCore* cpu, uint32_t opcode) { \
 		int currentCycles = ARM_PREFETCH_CYCLES; \
 		BODY; \
 		cpu->cycles += currentCycles; \
@@ -649,8 +642,7 @@ DEFINE_INSTRUCTION_ARM(B,
 	int32_t offset = opcode << 8;
 	offset >>= 6;
 	cpu->gprs[ARM_PC] += offset;
-	currentCycles += ARMWritePC(cpu);
-	ARM_NATIVE_BRANCH_HINT(cpu, offset);)
+	currentCycles += ARMWritePC(cpu);)
 
 DEFINE_INSTRUCTION_ARM(BL,
 	int32_t immediate = (opcode & 0x00FFFFFF) << 8;
@@ -796,6 +788,6 @@ DEFINE_INSTRUCTION_ARM(MSRRI,
 
 DEFINE_INSTRUCTION_ARM(SWI, cpu->irqh.swi32(cpu, opcode & 0xFFFFFF))
 
-MGBA_HOT_DATA const ARMInstruction _armTable[0x1000] = {
+const ARMInstruction _armTable[0x1000] = {
 	DECLARE_ARM_EMITTER_BLOCK(_ARMInstruction)
 };

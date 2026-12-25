@@ -11,7 +11,7 @@
  * event or the first use of a link, is in stubs and not in every block.
  *
  * Time: a run of instructions with a fixed cost is paid for at its start; if
- * that reaches the next event, nothing of it runs here and the interpreter
+ * that reaches the next event, nothing of it runs here and bc_step()
  * takes over at its first instruction (ARMJitStop). Loads, stores and
  * multiplications add their cost as they run. So the events come between the
  * same two instructions as in the interpreter.
@@ -43,7 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <esp_heap_caps.h>
+#include <esp_attr.h>
 
 #ifdef MGBA_ROM_CACHE
 #include "rom_cache.h"
@@ -58,19 +58,16 @@ extern uint32_t g_rom_cache_fast_mask;
 #include <hal/cache_ll.h>
 #endif
 
-// 1 MB instead of 2: here the PSRAM also holds the ROM, or as much as fits
-#define POOL_BYTES (1u << 20)
-#define POOL_BYTES_SMALL (512u << 10)
+// Reserved when the firmware is linked: there is always a place for the code
+#define POOL_BYTES (1u << 20) // PSRAM
+#ifndef MGBA_JIT_FAST_BYTES
+#define MGBA_JIT_FAST_BYTES (128u * 1024u) // internal RAM
+#endif
 #define BLOCK_ROOM 12288u   // more than any block can take
 #define FAST_BLOCK_ROOM 3072u // the same, but for the free end of the small area
 #define MAX_INSNS 16u
-#define FAST_MIN 16384u     // of internal RAM; with less, all blocks stay in PSRAM
-#define FAST_MAX (128u * 1024u)
-#define FAST_SPARE 16384u   // of the largest free part, for others: SD card, audio, menu
-// Not the RTC memory, which is internal as well, but slow
-#define FAST_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 #define MAX_SLOTS 32768u
-#define FAST_SLOTS (FAST_MAX / 12) // a link is a jump and two words
+#define FAST_SLOTS (MGBA_JIT_FAST_BYTES / 12) // a link is a jump and two words
 
 // Code: 16 or 32 bits each
 typedef uint32_t __attribute__((aligned(2), may_alias)) insn_t;
@@ -135,20 +132,19 @@ const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code, 
 
 static struct ARMJitStop s_stopped;
 
-enum { KIND_EWRAM, KIND_IWRAM, KIND_ROM };
-static const uint8_t s_kindRegion[3] = {GBA_REGION_EWRAM, GBA_REGION_IWRAM, GBA_REGION_ROM0};
+enum { KIND_EWRAM, KIND_IWRAM, KIND_ROM, KIND_BIOS, KINDS };
+static const uint8_t s_kindRegion[KINDS] = {GBA_REGION_EWRAM, GBA_REGION_IWRAM, GBA_REGION_ROM0, GBA_REGION_BIOS};
+
+static EXT_RAM_BSS_ATTR uint8_t s_pool[POOL_BYTES] __attribute__((aligned(64)));
+static EXT_RAM_BSS_ATTR uint32_t s_links[MAX_SLOTS + FAST_SLOTS];
+static uint8_t s_fast[MGBA_JIT_FAST_BYTES] __attribute__((aligned(64))); // the stubs, then blocks
 
 static struct {
 	uint32_t stubs;  // the value of STUBS
-	insn_t* pool;
-	uint32_t bytes;
 	insn_t* next;
 	insn_t* limit;     // from here on: struct Middle of the blocks, growing down
 	uint32_t nSlots;   // links to other blocks from PSRAM
-	uint32_t* links;   // those of them that lead to internal RAM
-	uint32_t* linksEnd;
-	uint8_t* fast;   // internal RAM: the stubs, then blocks
-	uint32_t fastBytes;
+	uint32_t* linksEnd; // of s_links: those of them that lead to internal RAM
 	uint8_t* fastStart;
 	uint8_t* fastNext;
 	bool inFast;     // where the block being written goes
@@ -168,12 +164,13 @@ static struct {
 	insn_t* ldm[2];
 	insn_t* stm[2];
 	// [thumb][KIND_...], see emitBranchStubs()
-	insn_t* branchGo[2][3];
+	insn_t* branchGo[2][KINDS]; // the others not for the BIOS
 	insn_t* farGo[2][3];
 	insn_t* reg[2][3];
 	insn_t* bx[2][3];
 	insn_t* call;
 	insn_t* handler;
+	insn_t* handlerBios;
 	insn_t* dispatch;
 	insn_t* dispatchMem;
 	insn_t* go;
@@ -570,6 +567,18 @@ static uint32_t _handler(struct ARMCore* cpu) {
 	return 0;
 }
 
+// The same for what may leave the BIOS. The word prefetched there is what the
+// game reads from the BIOS from then on.
+static uint32_t _handlerBios(struct ARMCore* cpu) {
+	uint32_t pc = (uint32_t)cpu->gprs[ARM_PC];
+	if (cpu->executionMode == MODE_THUMB) {
+		LOAD_16(cpu->prefetch[1], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
+	} else {
+		LOAD_32(cpu->prefetch[1], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
+	}
+	return _handler(cpu);
+}
+
 #ifdef MGBA_NATIVE_MIXER
 // The tag of the block after the mixer's loop, or of the loop's ordinary
 // version if the next event is too close
@@ -957,10 +966,10 @@ static void emitDispatch(bool link, bool self) {
 	insn_t* cold = br(BNE, T2, X0);
 	insn_t* same = self ? br(BEQ, T1, A1) : NULL;
 	if (link) {
-		if (s.fast) {
-			li(T2, (uint32_t)(uintptr_t)s.fast);
+		{
+			li(T2, (uint32_t)(uintptr_t)s_fast);
 			SUB(T2, T1, T2);
-			li(T0, s.fastBytes);
+			li(T0, sizeof(s_fast));
 			insn_t* slow = br(BGEU, T2, T0);
 			int32_t end = la_hi(T2, &s.linksEnd);
 			LW(T0, end, T2);
@@ -1145,16 +1154,17 @@ static insn_t* emitHop(bool thumb) {
 // The bookkeeping of GBASetActiveRegion() for a branch inside the page, A0 =
 // target. Returns the way out for what C has to look at; it comes back to *done.
 static insn_t* s_branchSlow[2];
-static insn_t* emitBranchNear(void) {
+static insn_t* emitBranchNear(int kind) {
 	struct GBA* gba = s.gba;
 	s_branchSlow[0] = s_branchSlow[1] = NULL;
-	if (gba->idleOptimization >= IDLE_LOOP_REMOVE && gba->idleLoop != GBA_IDLE_LOOP_NONE) {
+	bool idle = kind != KIND_BIOS; // no idle loops are looked for there
+	if (idle && gba->idleOptimization >= IDLE_LOOP_REMOVE && gba->idleLoop != GBA_IDLE_LOOP_NONE) {
 		li(T0, gba->idleLoop);
 		s_branchSlow[0] = br(BEQ, A0, T0);
 	}
 	int32_t jumpAt = la_hi(T0, &gba->lastJump);
 	insn_t* counted = NULL;
-	if (gba->idleOptimization >= IDLE_LOOP_DETECT) {
+	if (idle && gba->idleOptimization >= IDLE_LOOP_DETECT) {
 		int32_t step = la_hi(A1, &gba->idleDetectionStep);
 		LW(T1, jumpAt, T0);
 		s_branchSlow[1] = br(BEQ, T1, A0);
@@ -1194,7 +1204,7 @@ static void emitBranchGo(bool thumb, int kind) {
 	s.branchGo[thumb][kind] = e;
 	LW(A2, 4, T2);
 	ANDI(A0, A2, -2);
-	const insn_t* counted = emitBranchNear();
+	const insn_t* counted = emitBranchNear(kind);
 	const insn_t* done = e;
 	LW(T0, 0, T2);
 	addCycles(1 + sq + 2 + n + sq);
@@ -1218,7 +1228,7 @@ static void emitBranchReg(bool thumb, int kind, const insn_t* far) {
 	SRLI(T0, A0, shift);
 	SRLI(T1, A2, shift);
 	brTo(BNE, T0, T1, far);
-	const insn_t* counted = emitBranchNear();
+	const insn_t* counted = emitBranchNear(kind);
 	const insn_t* done = e;
 	ADD(CYC, CYC, T2);
 	addCycles(2 + n + sq);
@@ -1415,6 +1425,12 @@ static void emitStubs(void) {
 			emitBranchReg(thumb, kind, far);
 		}
 	}
+	for (int thumb = 1; thumb >= 0; --thumb) {
+		emitBranchGo(thumb, KIND_BIOS);
+	}
+	s.handlerBios = e;
+	li(T0, (uint32_t)(uintptr_t)_handlerBios);
+	J(s.call);
 }
 
 // ---- translation ----
@@ -1428,6 +1444,7 @@ static struct {
 	uint32_t region;
 	int cls;
 	int kind;
+	bool plain;       // one of the ROM's mirrors, with wait states of its own: see kindHere()
 	int32_t n, sq;    // N and S of a fetch
 	// Exits written behind the code
 	struct {
@@ -1485,7 +1502,7 @@ enum {
 	K_VAR,    // adds a part of its cost as it runs
 	K_CALL,   // left to its handler
 	K_TERM,   // ends the block
-	K_GIVE_UP
+	K_LEAVE   // ends it too, but left to its handler, whatever that does
 };
 
 struct Info {
@@ -1539,7 +1556,7 @@ static struct Info thumbInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 				if ((op & 0x0300) == 0x0100) {
 					r.kills = FLAG_ALL;
 					if (rd == ARM_PC || (op >> 3 & 15) == ARM_PC) {
-						r.kind = K_GIVE_UP;
+						r.kind = K_LEAVE;
 					}
 				} else if (rd == ARM_PC) {
 					r.kind = K_TERM;
@@ -1566,13 +1583,13 @@ static struct Info thumbInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 			} else if ((op & 0xF600) == 0xB400 && (op & 0x1FF)) {
 				r.kind = K_VAR;
 			} else {
-				r.kind = K_GIVE_UP;
+				r.kind = K_LEAVE;
 			}
 			return r;
-		case 12: r.kind = (op & 0xFF) ? K_VAR : K_GIVE_UP; return r;
+		case 12: r.kind = (op & 0xFF) ? K_VAR : K_LEAVE; return r;
 		case 13:
 		case 14:
-			r.kind = op >= 0xE800 && op < 0xF000 ? K_GIVE_UP : K_TERM;
+			r.kind = op >= 0xE800 && op < 0xF000 ? K_LEAVE : K_TERM;
 			return r;
 		case 15: r.kind = op & 0x800 ? K_TERM : K_FIXED; return r;
 		default: r.kind = K_VAR; return r;
@@ -1601,14 +1618,14 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 					if (rd == ARM_PC && (op & 0x00100000)) {
 						r.kind = K_TERM;
 					} else if (!(op & 0x00100000) && (op & 0x40)) {
-						r.kind = K_GIVE_UP; // not in ARMv4
+						r.kind = K_LEAVE; // not in ARMv4
 					} else if (rd == ARM_PC || (!(op & 0x00400000) && rm == ARM_PC) ||
 					           (!(op & 0x01000000) && (op & 0x00200000))) {
-						r.kind = rn == ARM_PC ? K_GIVE_UP : K_CALL;
+						r.kind = rn == ARM_PC ? K_LEAVE : K_CALL;
 					} else {
 						r.kind = K_VAR;
 						if (rn == ARM_PC && ((op & 0x00200000) || !(op & 0x01000000))) {
-							r.kind = K_GIVE_UP;
+							r.kind = K_LEAVE;
 						}
 					}
 				} else if ((op & 0x0F800000) == 0x00800000) {
@@ -1617,9 +1634,9 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 					r.kind = rn == ARM_PC || rs == ARM_PC || rm == ARM_PC || ((op & 0x00200000) && rd == ARM_PC) ? K_CALL
 					                                                                                           : K_VAR;
 				} else if ((op & 0x0FB00F00) == 0x01000000) {
-					r.kind = rd == ARM_PC ? K_GIVE_UP : K_CALL; // SWP
+					r.kind = rd == ARM_PC ? K_LEAVE : K_CALL; // SWP
 				} else {
-					r.kind = K_GIVE_UP;
+					r.kind = K_LEAVE;
 				}
 				if (rd == ARM_PC && r.kind == K_CALL && !(op & 0x60)) {
 					r.kind = K_TERM; // the block cache ends the block here
@@ -1643,7 +1660,7 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 				} else if ((op & 0x0FB00000) == 0x01200000 || (op & 0x0FB00000) == 0x03200000) {
 					r.kind = K_TERM; // MSR
 				} else {
-					r.kind = K_GIVE_UP;
+					r.kind = K_LEAVE;
 				}
 				break;
 			}
@@ -1673,7 +1690,7 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 			bool load = op & 0x00100000;
 			bool writeback = !(op & 0x01000000) || (op & 0x00200000);
 			if ((op & 0x02000010) == 0x02000010 || (rn == ARM_PC && writeback)) {
-				r.kind = K_GIVE_UP;
+				r.kind = K_LEAVE;
 			} else if (load && rd == ARM_PC) {
 				r.kind = K_TERM;
 			} else if (rd == ARM_PC || (!(op & 0x01000000) && (op & 0x00200000)) ||
@@ -1698,7 +1715,7 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 		}
 		case 4:
 			if (!(op & 0xFFFF) || rn == ARM_PC) {
-				r.kind = K_GIVE_UP;
+				r.kind = K_LEAVE;
 			} else if ((op & 0x00108000) == 0x00108000) {
 				r.kind = K_TERM;
 			} else if (op & 0x00408000) {
@@ -1708,8 +1725,8 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 			}
 			break;
 		case 5: r.kind = K_TERM; break;
-		case 7: r.kind = (op & 0x01000000) ? K_TERM : K_GIVE_UP; break;
-		default: r.kind = K_GIVE_UP; break;
+		case 7: r.kind = (op & 0x01000000) ? K_TERM : K_LEAVE; break;
+		default: r.kind = K_LEAVE; break;
 	}
 	if (cond != 14) {
 		r.kills = 0;
@@ -2073,7 +2090,7 @@ static void emitLink(uint32_t tag) {
 
 static void emitBranchTo(uint32_t target) {
 	align4();
-	jal(T2, (inPage(target) ? s.branchGo : s.farGo)[b.thumb][b.kind]);
+	jal(T2, inPage(target) ? s.branchGo[b.thumb][b.kind] : s.farGo[b.thumb][b.kind]);
 	linkWords(b.thumb ? target | 1 : target & ~3u);
 }
 
@@ -2230,7 +2247,7 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 			emitMultiple(i, op >> 8 & 7, imm8, op & 0x0800, 0, __builtin_popcount(imm8), 1 + b.n);
 			break;
 		case 0x1E: // BL, first half
-			if (i + 1 < b.block->count && insnAt(i + 1) >= 0xF800) {
+			if (i + 1 < b.block->count && insnAt(i + 1) >= 0xF800 && !b.plain && b.kind != KIND_BIOS) {
 				break; // nobody sees what the second one doesn't use, see emitThumbTerm()
 			}
 			li(G[ARM_LR], pcOf(i) + (uint32_t)((int32_t)(op << 21) >> 21) * 4096u);
@@ -2554,6 +2571,14 @@ static void emitArm(const struct Info* info, uint32_t op, unsigned i, unsigned l
 	}
 }
 
+// Those that may change the flags to something our registers can't hold go through C
+static bool armSetsPsr(uint32_t op) {
+	return (op & 0x0F000000) == 0x0F000000 || ((op & 0x0E000000) == 0x08000000 && (op & 0x00400000)) ||
+	       ((op & 0x0C000000) == 0 && (op & 0x90) != 0x90 && (op & 0x00100000)) ||
+	       ((op & 0x0E000000) == 0x02000000 && (op & 0x00100000)) || (op & 0x0FB00000) == 0x01200000 ||
+	       (op & 0x0FB00000) == 0x03200000;
+}
+
 static void emitArmTerm(uint32_t op, unsigned i) {
 	insn_t* no[2];
 	unsigned n = emitUnless(op >> 28, no);
@@ -2568,12 +2593,7 @@ static void emitArmTerm(uint32_t op, unsigned i) {
 		emitBx(G[op & 15]);
 	} else {
 		emitHandlerCall(i);
-		// Those that may change the flags to something our registers can't hold go through C
-		bool psr = (op & 0x0F000000) == 0x0F000000 || ((op & 0x0E000000) == 0x08000000 && (op & 0x00400000)) ||
-		           ((op & 0x0C000000) == 0 && (op & 0x90) != 0x90 && (op & 0x00100000)) ||
-		           ((op & 0x0E000000) == 0x02000000 && (op & 0x00100000)) || (op & 0x0FB00000) == 0x01200000 ||
-		           (op & 0x0FB00000) == 0x03200000;
-		J(psr ? s.exitNull : s.dispatchMem);
+		J(armSetsPsr(op) ? s.exitNull : s.dispatchMem);
 	}
 	if (op >> 28 != 14) {
 		while (n) {
@@ -2581,6 +2601,56 @@ static void emitArmTerm(uint32_t op, unsigned i) {
 		}
 		addCycles(own);
 	}
+}
+
+// The stubs for branches and memory know the regions that games run in, which are
+// EWRAM, IWRAM and the ROM's first mirror. In the BIOS that goes for memory and
+// for branches inside of it. Elsewhere all that isn't simple is left to C.
+static uint8_t kindHere(uint8_t kind, uint32_t op, unsigned i) {
+	if (kind == K_FIXED || kind == K_LEAVE) {
+		return kind;
+	}
+	if (b.plain) {
+		return kind == K_TERM ? K_LEAVE : K_CALL;
+	}
+	if (b.kind == KIND_BIOS && kind == K_TERM) {
+		uint32_t target;
+		if (!b.thumb && (op & 0x0E000000) == 0x0A000000 && op >> 28 != 15) {
+			target = pcOf(i) + (uint32_t)((int32_t)(op << 8) >> 6);
+		} else if (b.thumb && (op & 0xF000) == 0xD000 && (op >> 8 & 15) < 14) {
+			target = pcOf(i) + (uint32_t)((int32_t)(int8_t)op * 2);
+		} else if (b.thumb && (op & 0xF800) == 0xE000) {
+			target = pcOf(i) + (uint32_t)((int32_t)(op << 21) >> 20);
+		} else {
+			return K_LEAVE;
+		}
+		return inPage(target) ? K_TERM : K_LEAVE;
+	}
+	return kind;
+}
+
+// Returns whether the guest may go on behind it
+static bool emitLeave(uint32_t op, unsigned i, bool known) {
+	insn_t* no[2];
+	unsigned n = 0;
+	bool psr = !known;
+	liPc(i); // on both ways if there is a condition
+	if (b.thumb) {
+		psr |= (op & 0xFF00) == 0xDF00 || (op & 0xFF00) == 0xBE00 || (op & 0xFF00) == 0xDE00;
+	} else {
+		n = emitUnless(op >> 28, no);
+		psr |= armSetsPsr(op);
+	}
+	CALL(b.kind == KIND_BIOS ? s.handlerBios : s.handler);
+	J(psr ? s.exitNull : s.dispatchMem);
+	bool open = n;
+	while (n) {
+		here(no[--n]);
+	}
+	if (open) {
+		addCycles(1 + b.sq);
+	}
+	return open;
 }
 
 // The code of instruction i begins here
@@ -2593,6 +2663,11 @@ static void noteMiddle(unsigned i, int32_t cost) {
 	m->at = (uint16_t)at;
 	m->cost = (uint8_t)cost;
 	m->a2 = !b.a2Known ? -1 : b.a2 == b.block->tag ? -2 : (int8_t)((b.a2 - pcOf(0)) / b.step);
+}
+
+static void setGenValue(insn_t* entry, uint16_t value) {
+	entry[2] = hi20(value) << 12 | T1 << 7 | 0x37;
+	entry[3] = (uint32_t)lo12(value) << 20 | T1 << 15 | T1 << 7 | 0x13;
 }
 
 static void emitExpired(insn_t* at, const insn_t* entry) {
@@ -2611,14 +2686,49 @@ static void emitCheck(int32_t pending, int32_t cost, unsigned insn) {
 	++b.nStops;
 }
 
+// At the start of RAM blocks. The value is loaded in the third and fourth word,
+// see renew().
+static insn_t* emitGenCheck(const uint16_t* gen, uint16_t value) {
+	const insn_t* start = e;
+	int32_t at = la_hi(T0, gen);
+	LHU(T0, at, T0);
+	if (e != start + 2) {
+		abort(); // can't happen: neither has a 16-bit form
+	}
+	*e++ = 0;
+	*e++ = 0;
+	setGenValue((insn_t*)(uintptr_t)start, value);
+	return br(BNE, T0, T1);
+}
+
+static void renew(insn_t* entry, uint16_t genValue) {
+	setGenValue(entry, genValue);
+	publish(entry + 2, entry + 4);
+}
+
+bool ARMJitRenew(uint32_t code, uint32_t tag, const void* guest, uint16_t genValue) {
+	insn_t* entry = (insn_t*)(uintptr_t)code;
+	if (guest) {
+		const struct Middle* middles = ((const struct Middle* const*)(uintptr_t)code)[-1];
+		uint32_t count = middles->at;
+		if (memcmp(middles + count, guest, count * (tag & 1u ? WORD_SIZE_THUMB : WORD_SIZE_ARM))) {
+			return false;
+		}
+		if (ARMJitIsFast(code)) {
+			renew(((struct FastBlock*)(uintptr_t)code)[-1].slow, genValue);
+		}
+	}
+	renew(entry, genValue);
+	return true;
+}
+
 bool ARMJitIsFast(uint32_t code) {
-	return s.fast && code - (uint32_t)(uintptr_t)s.fast < s.fastBytes;
+	return code - (uint32_t)(uintptr_t)s_fast < sizeof(s_fast);
 }
 
 uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, uint32_t slow) {
 	uint32_t region = block->tag >> 24;
-	if (!s.pool || g_arm_jit_stale || (region != GBA_REGION_EWRAM && region != GBA_REGION_IWRAM &&
-	                                   region != GBA_REGION_ROM0 && region != GBA_REGION_ROM0_EX)) {
+	if (g_arm_jit_stale) {
 		return 0;
 	}
 	if (s.next + BLOCK_ROOM / 4 > s.limit) {
@@ -2634,7 +2744,11 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	b.step = b.thumb ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
 	b.region = region;
 	b.cls = region >= GBA_REGION_ROM0 && s.prefetch;
-	b.kind = region >= GBA_REGION_ROM0 ? KIND_ROM : region == GBA_REGION_IWRAM ? KIND_IWRAM : KIND_EWRAM;
+	b.kind = region >= GBA_REGION_ROM0      ? KIND_ROM
+	         : region == GBA_REGION_IWRAM ? KIND_IWRAM
+	         : region == GBA_REGION_EWRAM ? KIND_EWRAM
+	                                      : KIND_BIOS;
+	b.plain = region > GBA_REGION_ROM0_EX;
 	b.a2Known = true;
 	b.a2 = block->tag;
 	b.n = b.thumb ? s.n16[region] : s.n32[region];
@@ -2642,10 +2756,15 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	unsigned count = block->count;
 
 	struct Info info[MAX_INSNS];
+	bool known[MAX_INSNS];
 	for (unsigned i = 0; i < count; ++i) {
 		info[i] = b.thumb ? thumbInfo(cpu, insnAt(i), i) : armInfo(cpu, insnAt(i), i);
-		if (info[i].kind == K_GIVE_UP) {
-			return 0;
+		known[i] = info[i].kind != K_LEAVE;
+		uint8_t kind = kindHere(info[i].kind, insnAt(i), i);
+		if (kind != info[i].kind) {
+			info[i].kind = kind;
+			info[i].kills = 0;
+			info[i].extra = 0;
 		}
 	}
 
@@ -2665,7 +2784,7 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 
 	s.full = false;
 	if (s.inFast) {
-		if (s.fastNext + FAST_BLOCK_ROOM > s.fast + s.fastBytes) {
+		if (s.fastNext + FAST_BLOCK_ROOM > s_fast + sizeof(s_fast)) {
 			return 0;
 		}
 		e = (insn_t*)(s.fastNext + sizeof(struct FastBlock));
@@ -2674,15 +2793,13 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	}
 	b.entry = e;
 	if (block->gen) {
-		int32_t gen = la_hi(T0, block->gen);
-		LHU(T0, gen, T0);
-		li(T1, block->genValue);
-		b.expired = br(BNE, T0, T1);
+		b.expired = emitGenCheck(block->gen, block->genValue);
 	}
 
 	int32_t fetch = 1 + b.sq;
 	int32_t pending = 0; // cycles that were spent but not counted yet
 	bool open = true;    // falls out of the end of the block
+	unsigned done = count;
 	for (unsigned i = 0; i < count;) {
 		// The next instructions with a fixed cost, paid at once
 		unsigned end = i;
@@ -2713,6 +2830,11 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		}
 		noteMiddle(i, 0);
 		uint32_t op = insnAt(i);
+		if (info[i].kind == K_LEAVE) {
+			open = emitLeave(op, i, known[i]);
+			done = i + 1;
+			break;
+		}
 		if (info[i].kind == K_TERM) {
 			if (b.thumb) {
 				emitThumbTerm(op, i);
@@ -2769,7 +2891,7 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	}
 	if (open) {
 		addCycles(pending);
-		uint32_t next = addrOf(count);
+		uint32_t next = addrOf(done);
 		if (inPage(next)) {
 			emitLink(next | b.thumb);
 		} else {
@@ -2811,7 +2933,10 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		s.nSlots = firstSlot;
 		return 0;
 	}
-	struct Middle* middles = (struct Middle*)(uintptr_t)s.limit - count;
+	// Behind them, for RAM blocks, the guest's code: see ARMJitRenew()
+	uint32_t guestBytes = block->gen ? count * b.step : 0;
+	struct Middle* middles = (struct Middle*)(uintptr_t)s.limit - (guestBytes + 3) / 4 - count;
+	memcpy(middles + count, block->code, guestBytes);
 	b.middles[0].at = (uint16_t)count;
 	memcpy(middles, b.middles, count * sizeof(*middles));
 	s.limit = (insn_t*)(uintptr_t)middles;
@@ -2854,19 +2979,13 @@ bool ARMJitFindMiddle(uint32_t tag, uint32_t code, uint32_t i, struct ARMJitMidd
 
 #ifdef MGBA_NATIVE_MIXER
 uint32_t ARMJitTranslateMixer(uint32_t tag, unsigned native, const uint16_t* gen, uint16_t genValue) {
-	if (!s.pool) {
-		return ARM_JIT_CODE_MIN - 1; // no code, and no need to ask again
-	}
 	if (s.next + BLOCK_ROOM / 4 > s.limit) {
 		g_arm_jit_stale = true;
 		return 0;
 	}
 	insn_t* entry = s.next;
 	e = entry;
-	int32_t at = la_hi(T0, gen);
-	LHU(T0, at, T0);
-	li(T1, genValue);
-	insn_t* expired = br(BNE, T0, T1);
+	insn_t* expired = emitGenCheck(gen, genValue);
 	li(T0, ARMMixerCycles(native));
 	ADD(T0, CYC, T0);
 	insn_t* close = br(BGE, T0, X0);
@@ -2894,22 +3013,18 @@ void ARMJitEmptyFast(void) {
 		publish(f->slow, f->slow + 2);
 		p += f->bytes;
 	}
-	for (uint32_t* link = s.links; link < s.linksEnd; ++link) {
+	for (uint32_t* link = s_links; link < s.linksEnd; ++link) {
 		if (!ARMJitIsFast(*link)) { // else gone with its block
 			*(uint32_t*)(uintptr_t)*link = (uint32_t)(uintptr_t)s.resolve;
 		}
 	}
-	s.linksEnd = s.links;
+	s.linksEnd = s_links;
 	s.fastNext = s.fastStart;
 	g_arm_jit_stats.fastFlushes++;
 }
 
-bool ARMJitHasFast(void) {
-	return s.fast;
-}
-
 bool ARMJitFastFull(void) {
-	return s.fastNext + FAST_BLOCK_ROOM > s.fast + s.fastBytes;
+	return s.fastNext + FAST_BLOCK_ROOM > s_fast + sizeof(s_fast);
 }
 
 static void buildStallTable(void) {
@@ -2934,9 +3049,6 @@ static void buildStallTable(void) {
 
 void ARMJitRestart(struct ARMCore* cpu) {
 	g_arm_jit_stale = false;
-	if (!s.pool) {
-		return;
-	}
 	s.gba = (struct GBA*)cpu->master;
 	struct GBAMemory* memory = &s.gba->memory;
 	for (int i = 0; i < 16; ++i) {
@@ -2949,7 +3061,7 @@ void ARMJitRestart(struct ARMCore* cpu) {
 	s.romSize = (uint32_t)memory->romSize;
 	buildStallTable();
 	// Not in the scratchpad RAM: with the stubs there, Spyro took 12 % longer
-	insn_t* stubs = s.fast ? (insn_t*)s.fast : s.pool;
+	insn_t* stubs = (insn_t*)s_fast;
 	s.stubs = (uint32_t)(uintptr_t)stubs + STUB_WINDOW;
 	e = stubs;
 	emitStubs();
@@ -2957,63 +3069,12 @@ void ARMJitRestart(struct ARMCore* cpu) {
 	publish(stubs, e);
 	g_arm_jit_stats.stubBytes = (uint32_t)((uint8_t*)e - (uint8_t*)stubs);
 	uint8_t* behind = (uint8_t*)(((uintptr_t)e + 15) & ~(uintptr_t)15);
-	s.fastStart = s.fastNext = s.fast ? behind : NULL;
-	s.next = s.fast ? s.pool : (insn_t*)behind;
-	s.limit = s.pool + s.bytes / 4;
+	s.fastStart = s.fastNext = behind;
+	s.next = (insn_t*)s_pool;
+	s.limit = (insn_t*)(s_pool + sizeof(s_pool));
 	s.nSlots = 0;
-	s.linksEnd = s.links;
+	s.linksEnd = s_links;
 	g_arm_jit_stats.flushes++;
 }
-
-bool ARMJitInit(void) {
-	if (!s.pool) {
-		s.bytes = POOL_BYTES;
-		s.pool = heap_caps_aligned_alloc(64, s.bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-		if (!s.pool) {
-			s.bytes = POOL_BYTES_SMALL;
-			s.pool = heap_caps_aligned_alloc(64, s.bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-		}
-	}
-	if (s.pool && !s.links) {
-		s.links = heap_caps_malloc((MAX_SLOTS + FAST_SLOTS) * sizeof(*s.links), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-		if (!s.links) {
-			ARMJitDeinit();
-			return false;
-		}
-		// Before the game's own memory breaks it up; IWRAM has its place already
-		uint32_t room = (uint32_t)heap_caps_get_largest_free_block(FAST_CAPS);
-		uint32_t bytes = room > FAST_SPARE ? (room - FAST_SPARE) & ~63u : 0;
-		if (bytes > FAST_MAX) {
-			bytes = FAST_MAX;
-		}
-		if (bytes >= FAST_MIN) {
-			s.fast = heap_caps_aligned_alloc(64, bytes, FAST_CAPS);
-			s.fastBytes = s.fast ? bytes : 0;
-		}
-		printf("gba: translator, %lu KB of internal RAM for hot code\n", (unsigned long)(s.fastBytes >> 10));
-	}
-	g_arm_jit_stale = true;
-	return s.pool != NULL;
-}
-
-void ARMJitDeinit(void) {
-	heap_caps_free(s.pool);
-	heap_caps_free(s.links);
-	heap_caps_free(s.fast);
-	s.pool = NULL;
-	s.links = s.linksEnd = NULL;
-	s.fast = NULL;
-	s.fastBytes = 0;
-	s.gba = NULL;
-	g_arm_jit_stale = true;
-}
-
-#else
-
-bool ARMJitInit(void) {
-	return false;
-}
-
-void ARMJitDeinit(void) {}
 
 #endif

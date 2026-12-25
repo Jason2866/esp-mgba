@@ -54,7 +54,7 @@ static void seed(uint32_t test, uint32_t salt) {
 // ---- events: here the state is noted ----
 
 #define MAX_EVENTS 4000
-#define NOTED 20
+#define NOTED 21
 static uint32_t s_log[MAX_EVENTS][NOTED], s_ref[MAX_EVENTS][NOTED];
 static unsigned s_events;
 static struct {
@@ -69,8 +69,14 @@ static struct {
 	bool stopped;
 } s_run;
 
+static bool s_jumps, s_translated;
+static void rewrite_code(void);
+
 static void on_event(struct ARMCore* c) {
-	if (s_run.stopped) return;
+	if (s_run.stopped) {
+		c->nextEvent = INT32_MAX; // ARMRun() waits for that
+		return;
+	}
 	if (c->cycles < s_run.due && !c->halted) {
 		// Only a store to a page that is marked as code. Which ones are depends on
 		// the blocks from before, and the guest can't tell.
@@ -84,10 +90,12 @@ static void on_event(struct ARMCore* c) {
 	if (s_events < MAX_EVENTS) {
 		uint32_t* l = s_log[s_events++];
 		memcpy(l, c->gprs, 16 * 4);
+		if (c->executionMode == MODE_ARM) l[ARM_PC] &= ~3u;
 		l[16] = c->cpsr.packed;
 		l[17] = (uint32_t)(s_run.before + c->cycles);
 		l[18] = gba->memory.lastPrefetchedPc;
-		l[19] = gba->lastJump;
+		l[19] = gba->lastJump & (c->executionMode == MODE_ARM ? ~3u : ~0u);
+		l[20] = gba->memory.activeRegion == GBA_REGION_BIOS ? 0 : gba->memory.biosPrefetch;
 	}
 	s_run.time_left -= c->cycles;
 	if (c->halted) { // by an idle loop: here every event wakes it up
@@ -95,6 +103,9 @@ static void on_event(struct ARMCore* c) {
 		s_run.time_left -= 100;
 	}
 	c->cycles = 0; // as the core does
+	if (s_translated && s_jumps && s_events % 5 == 0) {
+		rewrite_code();
+	}
 	if (s_run.interval) {
 		c->nextEvent = s_run.interval;
 	} else {
@@ -113,6 +124,22 @@ static void on_swi(struct ARMCore* c, int immediate) {}
 static void on_breakpoint(struct ARMCore* c, int immediate) {
 	s_run.stopped = true;
 	c->nextEvent = c->cycles;
+}
+
+// Translated, or instruction by instruction. The interpreter gets the next two
+// instructions anew each time: a program that overwrites them runs the old ones
+// otherwise, as on the GBA. Translated code runs the new ones. And after a jump
+// to an ARM address that isn't aligned it keeps the lowest bits, unlike the GBA.
+static void run(void) {
+	while (!s_run.stopped) {
+		if (s_translated) {
+			ARMRunLoop(cpu);
+		} else {
+			if (cpu->executionMode == MODE_ARM) cpu->gprs[ARM_PC] &= ~3;
+			ARMBlockCacheSyncPrefetch(cpu);
+			ARMRun(cpu);
+		}
+	}
 }
 
 static void start_cpu(uint32_t pc) {
@@ -135,7 +162,6 @@ static void start_cpu(uint32_t pc) {
 	cpu->gprs[ARM_PC] = (int32_t)pc;
 	ARMWritePC(cpu);
 	gba->memory.biosPrefetch = 0;
-	cpu->prefetch[1] = 0;
 	cpu->cycles = 0;
 	s_run.stopped = false;
 	s_run.before = 0;
@@ -309,12 +335,18 @@ static void make_program(bool thumb) {
 }
 
 // Pieces of code in several ROM pages and in both RAMs that branch to each other
-#define PIECES 7
+#define PIECES 9
 #define PIECE_WORDS 24
 static const uint32_t s_places[PIECES] = {0x08002000, 0x08012100, 0x0801FF90, 0x08150200,
-                                          0x03001000, 0x03001200, 0x02008000};
+                                          0x03001000, 0x03001200, 0x02008000, 0x0A132000, 0x00002000};
 static uint32_t s_pieces[PIECES][PIECE_WORDS];
-static bool s_jumps;
+
+// As if the game stored the same code again: its translation stays in use
+static void rewrite_code(void) {
+	for (unsigned i = 0; i < PIECES; i++) {
+		ARMBlockCacheNotifyWRAMRange(s_places[i], sizeof(s_pieces[i])); // only does something for RAM
+	}
+}
 
 static void make_pieces(void) {
 	bool thumb[PIECES];
@@ -368,6 +400,7 @@ static uint32_t s_ref_iwram[IWRAM_WORDS], s_ref_ewram[EWRAM_WORDS];
 
 static uint32_t* host(uint32_t address) {
 	switch (address >> 24) {
+		case 0: return &gba->memory.bios[address / 4];
 		case 2: return &gba->memory.wram[(address & (GBA_SIZE_EWRAM - 1)) / 4];
 		case 3: return &gba->memory.iwram[(address & (GBA_SIZE_IWRAM - 1)) / 4];
 		default: return &rom[(address & 0xFFFFFF) / 4];
@@ -410,9 +443,9 @@ static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt, bool 
 	s_run.random = s_random | 1;
 	s_run.interval = 0;
 	s_run.time_left = 40000;
-	s_run.program = s_jumps ? 0x02000000 : address;
-	s_run.bytes = s_jumps ? 0x07000000 : 400;
-	while (!s_run.stopped) ARMRunLoop(cpu);
+	s_run.program = s_jumps ? 0 : address;
+	s_run.bytes = s_jumps ? 0x0C000000 : 400;
+	run();
 }
 
 static int test_cpu(uint32_t first, uint32_t count) {
@@ -423,6 +456,7 @@ static int test_cpu(uint32_t first, uint32_t count) {
 		bool thumb = below(2);
 		// IWRAM, ROM (sometimes across the end of a 64 KB page) or EWRAM
 		uint32_t address = one_in(3) ? 0x03001000 : one_in(4) ? 0x02008000 : 0x08002000 + (one_in(40) ? 0xDF80 : 0);
+		if (one_in(5)) address = one_in(2) ? 0x00002000 : 0x0A002000 + below(2) * 0x02000000; // BIOS, the ROM's mirrors
 		uint16_t waitcnt = (uint16_t)((one_in(4) ? any32() : 0x4317) & 0x67FF);
 		if (s_jumps) {
 			address = s_places[0];
@@ -450,21 +484,18 @@ static int test_cpu(uint32_t first, uint32_t count) {
 				seed(test, 3);
 				make_pieces();
 				for (unsigned i = 0; i < PIECES; i++) {
-					if (s_places[i] >= 0x08000000 || one_in(2))
+					if (s_places[i] >> 25 != 1 || one_in(2)) // not RAM
 						memcpy(s_pieces[i], first_pieces[i], sizeof(s_pieces[i]));
 				}
 				memcpy(new_pieces, s_pieces, sizeof(s_pieces));
 			}
-			ARMJitDeinit();
+			s_translated = false;
 			run_program(test, address, waitcnt, false);
 			unsigned ref_events = s_events;
 			memcpy(s_ref, s_log, sizeof(s_ref));
 			memcpy(s_ref_iwram, gba->memory.iwram, sizeof(s_ref_iwram));
 			memcpy(s_ref_ewram, gba->memory.wram, sizeof(s_ref_ewram));
-			if (!ARMJitInit()) {
-				puts("no memory for the JIT");
-				return 1;
-			}
+			s_translated = true;
 			if (pass) {
 				memcpy(s_pieces, first_pieces, sizeof(s_pieces));
 				run_program(test, address, waitcnt, false);
@@ -567,12 +598,7 @@ static bool test_called(uint32_t test, unsigned kind, uint32_t code, uint32_t di
 	uint32_t result[2][3];
 	for (int native = 0; native < 2; native++) {
 		g_arm_mixer_native = native;
-		if (!native) {
-			ARMJitDeinit();
-		} else if (!ARMJitInit()) {
-			puts("no memory for the JIT");
-			return false;
-		}
+		s_translated = native;
 		for (unsigned i = 0; i < IWRAM_WORDS; i++) gba->memory.iwram[i] = i * 0x01030507;
 		for (unsigned i = 0; i < GBA_SIZE_EWRAM / 4; i++) gba->memory.wram[i] = i * 0x91030507;
 		place_loop(kind, code, distance, (const uint32_t[]){CALLER, CALLER});
@@ -591,7 +617,7 @@ static bool test_called(uint32_t test, unsigned kind, uint32_t code, uint32_t di
 		s_run.time_left = 0x7FFFFFF;
 		s_run.program = 0x03000000;
 		s_run.bytes = 0x9000;
-		while (!s_run.stopped) ARMRunLoop(cpu);
+		run();
 		uint32_t* r = result[native];
 		r[0] = hash_words(hash_words(1, (uint32_t*)cpu->gprs, 16), gba->memory.iwram, IWRAM_WORDS);
 		r[0] = hash_words(r[0], gba->memory.wram, GBA_SIZE_EWRAM / 4);
@@ -600,7 +626,6 @@ static bool test_called(uint32_t test, unsigned kind, uint32_t code, uint32_t di
 		if (!native) memcpy(s_ref, s_log, sizeof(s_ref));
 	}
 	s_run.longest = 0;
-	ARMJitDeinit();
 	unsigned same = 0;
 	while (same < result[0][2] && same < result[1][2] && !memcmp(s_log[same], s_ref[same], 18 * 4)) same++;
 	if (same == result[0][2] && !memcmp(result[0], result[1], sizeof(result[0]))) return true;
@@ -633,7 +658,6 @@ static int test_mixer_exits(void) {
 static int test_mixer(uint32_t first, uint32_t count) {
 	int failures = test_mixer_exits();
 	unsigned long events = 0;
-	ARMJitDeinit(); // the loops only
 	GBAAdjustWaitstates(gba, 0x4317);
 	for (uint32_t test = first; test < first + count && failures < MAX_FAILURES; test++) {
 		seed(test, 7);
@@ -659,7 +683,7 @@ static int test_mixer(uint32_t first, uint32_t count) {
 
 		uint32_t result[2][20];
 		for (int native = 0; native < 2; native++) {
-			g_arm_mixer_native = native;
+			g_arm_mixer_native = s_translated = native;
 			for (unsigned i = 0; i < IWRAM_WORDS; i++) gba->memory.iwram[i] = i * 0x01030507;
 			for (unsigned i = 0; i < GBA_SIZE_EWRAM / 4; i++) gba->memory.wram[i] = i * 0x91030507;
 			place_loop(kind, code, distance, (const uint32_t[]){BREAKPOINT, BREAKPOINT});
@@ -671,7 +695,7 @@ static int test_mixer(uint32_t first, uint32_t count) {
 			s_run.time_left = 0x7FFFFFF;
 			s_run.program = 0x03001F00;
 			s_run.bytes = 400;
-			while (!s_run.stopped) ARMRunLoop(cpu);
+			run();
 			uint32_t* r = result[native];
 			memcpy(r, cpu->gprs, 16 * 4);
 			r[16] = cpu->cpsr.packed;
@@ -734,12 +758,7 @@ static int test_gpio(uint32_t first, uint32_t count) {
 		start[5] = 0x080000C4;
 		unsigned ref_events = 0;
 		for (int translated = 0; translated < 2; translated++) {
-			if (!translated) {
-				ARMJitDeinit();
-			} else if (!ARMJitInit()) {
-				puts("no memory for the JIT");
-				return 1;
-			}
+			s_translated = translated;
 			GBAAdjustWaitstates(gba, 0x4317);
 			memcpy(at, loop, sizeof(loop));
 			GBAHardwareClear(hw);
@@ -761,13 +780,7 @@ static int test_gpio(uint32_t first, uint32_t count) {
 			s_run.time_left = 40000;
 			s_run.program = LOOP;
 			s_run.bytes = sizeof(loop) + 4;
-			while (!s_run.stopped) {
-				if (translated) {
-					ARMRunLoop(cpu);
-				} else {
-					ARMRun(cpu);
-				}
-			}
+			run();
 			if (!translated) {
 				ref_events = s_events;
 				memcpy(s_ref, s_log, sizeof(s_ref));
@@ -813,6 +826,9 @@ int main(int argc, char** argv) {
 	cpu = core->cpu;
 	gba = core->board;
 	rom = gba->memory.rom;
+	uint32_t* bios = memalign(64, GBA_SIZE_BIOS); // one that can be written
+	memcpy(bios, gba->memory.bios, GBA_SIZE_BIOS);
+	gba->memory.bios = bios;
 	cpu->irqh.processEvents = on_event;
 	cpu->irqh.bkpt32 = on_breakpoint;
 	cpu->irqh.swi16 = on_swi;
