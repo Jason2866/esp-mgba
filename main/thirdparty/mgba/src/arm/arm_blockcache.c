@@ -638,7 +638,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 				if (__builtin_expect(!hdr, 0)) {
 					cpu->gprs[ARM_PC] = (int32_t)(start_pc + step); // aligned
 					bc_sync_prefetch(cpu);
-					BC_STEPPED(cpu, ARMRun(cpu));
+					ARMRun(cpu); // counts for itself
 					return;
 				}
 			} else {

@@ -9,6 +9,7 @@
 #include <mgba/internal/arm/isa-inlines.h>
 #include <mgba/internal/arm/isa-thumb.h>
 #include "arm_blockcache.h"
+#include "arm_jit.h"
 
 #ifdef MGBA_STANDALONE
 #include <esp_attr.h>
@@ -312,12 +313,22 @@ static inline void ThumbStepNoCache(struct ARMCore* cpu) {
 }
 #endif
 
+// For the simulator, see BC_STEPPED. Here because events reset the cycle count.
+#if defined(MGBA_JIT_SIM) && defined(MGBA_JIT)
+#define ARM_STEP_BEGINS(CPU) int32_t before = (CPU)->cycles
+#define ARM_STEP_ENDS(CPU) g_arm_jit_stats.stepped += (uint32_t)((CPU)->cycles - before)
+#else
+#define ARM_STEP_BEGINS(CPU) ((void)0)
+#define ARM_STEP_ENDS(CPU) ((void)0)
+#endif
+
 // One instruction: for code that can't be translated (the GPIO port, video memory)
 // and for the debugger
 void ARMRun(struct ARMCore* cpu) {
 	while (cpu->cycles >= cpu->nextEvent) {
 		cpu->irqh.processEvents(cpu);
 	}
+	ARM_STEP_BEGINS(cpu);
 #ifdef MGBA_ROM_CACHE
 	if (__builtin_expect(!g_rom_cache_check_mask, 1)) {
 		if (cpu->executionMode == MODE_THUMB) {
@@ -325,6 +336,7 @@ void ARMRun(struct ARMCore* cpu) {
 		} else {
 			ARMStepNoCache(cpu);
 		}
+		ARM_STEP_ENDS(cpu);
 		while (cpu->cycles >= cpu->nextEvent) {
 			cpu->irqh.processEvents(cpu);
 		}
@@ -336,6 +348,7 @@ void ARMRun(struct ARMCore* cpu) {
 	} else {
 		ARMStep(cpu);
 	}
+	ARM_STEP_ENDS(cpu);
 	while (cpu->cycles >= cpu->nextEvent) {
 		cpu->irqh.processEvents(cpu);
 	}
