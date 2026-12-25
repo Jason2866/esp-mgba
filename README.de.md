@@ -2,7 +2,7 @@
 
 Dies ist ein auf den ESP32-S31 angepasstes mGBA-Emulator-Projekt. Die Standardkonfiguration zielt auf die `esp32_s31_korvo1`-Boardumgebung ab und führt GBA-Spiele mit RGB-LCD, Touchscreen, SD-Karte und Audio-Codec aus.
 
-Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-S31: PSRAM, PPA-Skalierung für die Anzeige, Audio-Resampling, SD-Karten-ROM-Zugriff und virtuelle Touch-Tasten.
+Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-S31: einen JIT, der den ARM-Code der Spiele in RISC-V übersetzt, einen nativen Sound-Mixer, das Zeichnen auf dem zweiten CPU-Kern, PSRAM, PPA-Skalierung für die Anzeige, Audio-Resampling, SD-Karten-ROM-Zugriff und virtuelle Touch-Tasten.
 
 ## Laufende Spiele
 
@@ -17,12 +17,15 @@ Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-
 ## Funktionen
 
 - GBA-ROMs werden unterstützt.
+- JIT: Spiele laufen immer von ARM/Thumb in RISC-V-Code übersetzt, mit demselben Timing wie in einem Interpreter.
+- Native RISC-V-Schleifen für den MP2K-Sound-Mixer („Sappy“), den viele Spiele verwenden, in Mono und Stereo.
+- Das Bild wird auf dem zweiten CPU-Kern gezeichnet.
 - Das Verzeichnis `/roms/gba` auf der SD-Karte wird automatisch nach `.gba`-Dateien und `.zip`-Archiven mit genau einer `.gba`-ROM durchsucht.
 - `.zip`-ROMs werden automatisch entpackt; die enthaltene `.gba`-ROM wird direkt gestartet.
 - Batterie- und Schnellspeicherstände werden neben der jeweiligen ROM in `/roms/gba` gespeichert.
 - Eine optionale GBA-BIOS-Datei wird unterstützt: `/bios/gba_bios.bin`.
 - USB-Host-Gamepad-Unterstützung (PS5 DualSense / DualSense Edge, DualShock 4, generische USB-HID-Gamepads und kabelgebundene XInput-Controller).
-- Laufzeitoptionen: 1x/2x-Bildschirmskalierung, linearer/Nächster-Nachbar-Filter, Audio-Umschalter, Lautstärkeregelung, Schnellvorlauf, Frame-Skip, FPS-Anzeige.
+- Laufzeitoptionen: 1x/2x/Vollbild-Skalierung, linearer/Nächster-Nachbar-Filter, Audio-Umschalter, Lautstärkeregelung, 60 FPS oder maximale Geschwindigkeit, Frame-Skip, FPS-Anzeige.
 - Einstellungen werden in `/sdcard/esp-mgba.cfg` gespeichert.
 
 ## Hardware und Umgebung
@@ -35,6 +38,16 @@ Standardkonfiguration:
 - PSRAM: Octal PSRAM 250 MHz
 - Peripherie: RGB-LCD, I2C-Touchscreen, SDMMC-SD-Karte, ES8389-Audio-Codec
 - ESP-IDF: `>= 6.1.0`
+
+## Release flashen
+
+Jedes [Release](https://github.com/Jason2866/esp-mgba/releases) enthält eine `firmware.factory.bin` mit Bootloader, Partitionstabelle und Firmware in einer Datei. Sie wird an Offset `0x0` geschrieben, entweder mit dem [ESP32Tool-Webflasher](https://jason2866.github.io/esp32tool/) oder mit esptool:
+
+```sh
+esptool --chip esp32s31 write-flash 0x0 firmware.factory.bin
+```
+
+Danach die SD-Karte wie unter [SD-Karten-Dateien](#sd-karten-dateien) beschrieben vorbereiten.
 
 ## Kompilieren und Flashen
 
@@ -50,12 +63,7 @@ pio run -t upload              # bauen und flashen
 pio run -t upload -t monitor   # bauen, flashen und seriellen Monitor öffnen
 ```
 
-Beim ersten Build generiert `scripts/pre_build_bmgr.py` automatisch `components/gen_bmgr_codes/` aus den Board-YAML-Dateien in `components/esp32_s31_korvo1/`, löscht dann den CMake-Cache und fordert auf, `pio run` ein weiteres Mal auszuführen, damit CMake die neuen Komponenten erkennt:
-
-```sh
-pio run   # erster Lauf: generiert gen_bmgr_codes/, löscht CMake-Cache
-pio run   # zweiter Lauf: vollständiger Build
-```
+Der Board-Code in `components/gen_bmgr_codes/` liegt im Repository. `scripts/pre_build_bmgr.py` erzeugt ihn aus den Board-YAML-Dateien in `components/esp32_s31_korvo1/`.
 
 Nach Änderungen an folgenden Board-Dateien `components/gen_bmgr_codes/` löschen und neu bauen:
 
@@ -76,6 +84,14 @@ pio run
 ```
 
 `managed_components/espressif__esp_board_manager/boards/esp32_s31_korvo1` nicht manuell bearbeiten – `managed_components` wird vom Komponentenmanager verwaltet und kann beim nächsten Pull überschrieben werden. Board-Konfigurationen immer in `components/esp32_s31_korvo1` pflegen.
+
+### Tests
+
+`SelfTest/gba_jit_sim` prüft den JIT und den nativen Mixer am Computer, ohne Board. Der Test sollte nach jeder Änderung an CPU-Kern, JIT oder Mixer laufen, siehe [README](SelfTest/gba_jit_sim/README.md) (englisch).
+
+### Release erstellen
+
+Die neue Version als `PROJECT_VER` in `CMakeLists.txt` eintragen, committen und einen Tag mit derselben Version pushen, zum Beispiel `v1.1.0`. Der GitHub-Workflow [build.yml](.github/workflows/build.yml) baut dann die Firmware und veröffentlicht das Release. Von Hand im Actions-Tab gestartet, baut er nur und legt die Firmware als Artefakt ab.
 
 ## SD-Karten-Dateien
 
@@ -154,10 +170,10 @@ Auf `MENU` im Spielbereich tippen, um die Emulation zu pausieren und das Menü z
 | `SLOT-` / `SLOT+` | Zwischen Schnellspeicher-Slots S1 bis S5 wechseln |
 | `AUDIO` | Audio ein-/ausschalten |
 | `VOL-` / `VOL+` | Lautstärke um 10 % verringern oder erhöhen |
-| `FAST` | Schnellvorlauf ein-/ausschalten |
+| `60 FPS` / `MAX` | Geschwindigkeit: `60 FPS` = wie die Originalkonsole, `MAX` = so schnell, wie die Bilder gezeichnet und angezeigt werden können |
 | `FSKIP` | Frame-Skip-Stufe umschalten, Bereich 0 bis 5 |
 | `FPS` | FPS-Anzeige ein-/ausschalten |
-| `SCALE` | Bildschirmskalierung umschalten: `1x` und `2x`. `1x` zeigt das originale 240×160-Bild ohne Vergrößerung |
+| `SCALE` | Bildschirmskalierung umschalten: `1x`, `2x` und `FULL`. `1x` zeigt das originale 240×160-Bild ohne Vergrößerung, `FULL` füllt den Bildschirm ohne Touch-Tasten, dafür ist ein USB-Gamepad nötig |
 | `LIN` / `NN` | 2x-Skalierungsfilter umschalten: `LIN` = PPA-linearer Filter, `NN` = Nächster-Nachbar-Pixel-Vergrößerung |
 | `BIOS` | BIOS-Überspringen/Ausführen-Modus umschalten |
 | `ASYNC` | Audio-Synchronisierungsoption umschalten |
@@ -172,7 +188,7 @@ S2 USED
 
 `EMPTY` bedeutet, dass der Slot noch keinen Speicherstand enthält. `USED` bedeutet, dass eine Schnellspeicherdatei vorhanden ist.
 
-`FSKIP` legt die manuelle Frame-Skip-Untergrenze fest. Dieser Build erhöht den effektiven Frame-Skip außerdem automatisch vorübergehend, wenn die tatsächliche FPS-Rate abfällt, und senkt ihn schrittweise wieder auf den manuellen Wert, sobald sich die Leistung erholt.
+`FSKIP` legt die manuelle Frame-Skip-Untergrenze fest: `0` zeigt jedes Bild, `1` (Standard) jedes zweite. Bei `60 FPS` erhöht dieser Build den effektiven Frame-Skip außerdem automatisch vorübergehend, wenn die tatsächliche FPS-Rate abfällt, und senkt ihn schrittweise wieder auf den manuellen Wert, sobald sich die Leistung erholt.
 
 ## Konfigurationsdatei
 
@@ -191,7 +207,7 @@ scale_linear=1
 game_scale=2
 ```
 
-`game_scale=1` steht für die originale 1x-Darstellung ohne Vergrößerung; `game_scale=2` steht für 2x-Vergrößerung. Bei `scale_linear=1` verwendet die 2x-Vergrößerung den linearen Filter, bei `scale_linear=0` den Nächster-Nachbar-Filter.
+`game_scale=1` steht für die originale 1x-Darstellung ohne Vergrößerung; `game_scale=2` steht für 2x-Vergrößerung, `game_scale=3` für Vollbild. `fast_forward=1` steht für die Geschwindigkeit `MAX`. Bei `scale_linear=1` verwendet die 2x-Vergrößerung den linearen Filter, bei `scale_linear=0` den Nächster-Nachbar-Filter.
 
 ## Hinweise
 
