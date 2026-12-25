@@ -37,7 +37,7 @@ idf_component_register(
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     target_link_libraries(${COMPONENT_LIB} PRIVATE mgba-esp)
-    target_link_libraries(mgba-esp idf::heap idf::freertos idf::esp_timer)
+    target_link_libraries(mgba-esp idf::heap idf::freertos idf::esp_timer idf::esp_mm idf::hal idf::esp_hw_support)
     set(MGBA_ESP_FAST_OPTIONS
         -O3
         -fomit-frame-pointer
@@ -68,9 +68,12 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         "${MGBA_DIR}/src/util/vfs/vfs-file.c"
         "${MGBA_DIR}/src/util/vfs/vfs-dirent.c"
         "${CMAKE_CURRENT_LIST_DIR}/rom_cache.c"
-        # Native code for hot guest loops (from Adafruit Retro Metro):
-        # RISC-V MP2K sound mixer and BIOS division
+        # From Adafruit Retro Metro: block cache and ARM to RISC-V translator
+        # (-DMGBA_NO_JIT, -DMGBA_DISABLE_BLOCKCACHE), native code for hot guest
+        # loops: MP2K sound mixer and BIOS division
         "${MGBA_DIR}/src/arm/arm_native.c"
+        "${MGBA_DIR}/src/arm/arm_blockcache.c"
+        "${MGBA_DIR}/src/arm/arm_jit.c"
         "${MGBA_DIR}/src/arm/arm_mixer.c"
         "${MGBA_DIR}/src/arm/arm_mixer_native.S"
         "${MGBA_DIR}/src/arm/arm_mixer_stereo.S"

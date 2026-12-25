@@ -35,6 +35,7 @@ CONFIG_DMA2D_ISR_IRAM_SAFE=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_250M=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=81920
@@ -59,3 +60,8 @@ CONFIG_CODEC_TAS5805M_SUPPORT=n
 # characters outside CP437 come back from readdir() with '?' and cannot be
 # opened, so those ROMs were missing from the list.
 CONFIG_FATFS_API_ENCODING_UTF_8=y
+
+# The GBA core translates the guest's code to RISC-V (arm_jit.c) and runs it from
+# the heap, in PSRAM and internal RAM. With memory protection on neither is
+# executable. The price: a stray write into code is no longer caught at once.
+CONFIG_ESP_SYSTEM_MEMPROT=n

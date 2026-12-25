@@ -1857,7 +1857,7 @@ static bool _GBAVLPLoadState(struct mCore* core, const void* state) {
 
 	gba->timing.root = NULL;
 	gba->cpu->gprs[ARM_PC] = GBA_BASE_EWRAM;
-	gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC]);
+	gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC], false);
 
 	// Make sure CPU loop never spins
 	GBAHalt(gba);

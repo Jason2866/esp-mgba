@@ -1,7 +1,7 @@
 /* Copyright (c) 2026
  * Native versions of hot loops in the GBA BIOS (the real one, loaded from the
  * SD card), from Adafruit Retro Metro. The interpreter runs them where the
- * BIOS holds exactly these loops (see arm_native.h); they do what the interpreter does, instruction for instruction, cycle
+ * BIOS holds exactly these loops (see arm_blockcache.h); they do what the interpreter does, instruction for instruction, cycle
  * for cycle. -DMGBA_NO_NATIVE_BIOS leaves them out.
  */
 #ifndef ARM_BIOS_H
@@ -16,11 +16,11 @@
 
 struct ARMCore;
 
-// 1 and 2 are the mixer's (ARM_MIXER_AT_*).
+// Values of the block cache's native field; those below 8 are the mixer's.
 enum {
 	ARM_BIOS_NONE = 0,
-	ARM_BIOS_DIV_SHIFT = 3, // Div: shifts the divisor up to the dividend
-	ARM_BIOS_DIV_LOOP = 4,  // Div: one quotient bit per round
+	ARM_BIOS_DIV_SHIFT = 8, // Div: shifts the divisor up to the dividend
+	ARM_BIOS_DIV_LOOP = 9,  // Div: one quotient bit per round
 };
 
 #ifdef __cplusplus

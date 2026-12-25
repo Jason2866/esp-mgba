@@ -1,8 +1,8 @@
 /* Copyright (c) 2026
  * Native RISC-V versions of the MP2K sound mixer's sample loops (mono, stereo
  * and stereo at the sample's own rate), the hottest code of many GBA games, from
- * Adafruit Retro Metro. The interpreter runs them wherever the guest's IWRAM
- * holds exactly such a loop (see arm_native.h). -DMGBA_NO_NATIVE_MIXER leaves
+ * Adafruit Retro Metro. The block cache runs them wherever the guest's IWRAM
+ * holds exactly such a loop. -DMGBA_NO_NATIVE_MIXER leaves
  * them out.
  */
 #ifndef ARM_MIXER_H

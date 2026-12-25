@@ -72,7 +72,7 @@
 
 static inline int32_t ARMWritePC(struct ARMCore* cpu) {
 	uint32_t pc = cpu->gprs[ARM_PC] & -WORD_SIZE_THUMB;
-	cpu->memory.setActiveRegion(cpu, pc);
+	cpu->memory.setActiveRegion(cpu, pc, false);
 	LOAD_32(cpu->prefetch[0], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
 	pc += WORD_SIZE_ARM;
 	LOAD_32(cpu->prefetch[1], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
@@ -82,7 +82,7 @@ static inline int32_t ARMWritePC(struct ARMCore* cpu) {
 
 static inline int32_t ThumbWritePC(struct ARMCore* cpu) {
 	uint32_t pc = cpu->gprs[ARM_PC] & -WORD_SIZE_THUMB;
-	cpu->memory.setActiveRegion(cpu, pc);
+	cpu->memory.setActiveRegion(cpu, pc, false);
 	LOAD_16(cpu->prefetch[0], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
 	pc += WORD_SIZE_THUMB;
 	LOAD_16(cpu->prefetch[1], pc & cpu->memory.activeMask, cpu->memory.activeRegion);

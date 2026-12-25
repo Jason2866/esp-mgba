@@ -1,6 +1,7 @@
 /* Copyright (c) 2026
  * Native code for hot guest loops (arm_mixer.c, arm_bios.c), from Adafruit
- * Retro Metro, where a block cache enters it. Here the interpreter does:
+ * Retro Metro. The block cache enters it (arm_blockcache.c); this is for builds
+ * without that (-DMGBA_DISABLE_BLOCKCACHE), where the interpreter does:
  * an ARM B instruction that goes backwards to the start of a known loop sets
  * a hint, and the ARM run loop then calls ARMNativeTryRun(), which checks
  * mode, pending events and the loop's code before it runs the native version.
@@ -12,7 +13,7 @@
 #include "arm_bios.h"
 #include "arm_mixer.h"
 
-#if defined(MGBA_NATIVE_MIXER) || defined(MGBA_NATIVE_BIOS)
+#if defined(MGBA_DISABLE_BLOCKCACHE) && (defined(MGBA_NATIVE_MIXER) || defined(MGBA_NATIVE_BIOS))
 #define MGBA_NATIVE_LOOPS 1
 #endif
 

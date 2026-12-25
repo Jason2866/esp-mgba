@@ -3,6 +3,7 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+#include "arm/arm_blockcache.h"
 #include <mgba/internal/gba/cart/matrix.h>
 
 #include <mgba/internal/arm/macros.h>
@@ -35,6 +36,7 @@ static void _remapMatrix(struct GBA* gba) {
 
 	gba->romVf->seek(gba->romVf, gba->memory.matrix.paddr, SEEK_SET);
 	gba->romVf->read(gba->romVf, &gba->memory.rom[gba->memory.matrix.vaddr >> 2], gba->memory.matrix.size);
+	ARMBlockCacheFlush(); // ROM blocks from the old bank
 }
 
 void GBAMatrixReset(struct GBA* gba) {

@@ -412,7 +412,7 @@ bool GBALoadNull(struct GBA* gba) {
 	gba->romCrc32 = 0;
 
 	if (gba->cpu) {
-		gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC]);
+		gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC], false);
 	}
 	GBAHardwareInit(&gba->memory.hw, &((uint16_t*) gba->memory.rom)[GPIO_REG_DATA >> 1]);
 	return true;
@@ -428,7 +428,7 @@ bool GBALoadMB(struct GBA* gba, struct VFile* vf) {
 		return false;
 	}
 	if (gba->cpu && gba->memory.activeRegion == GBA_REGION_IWRAM) {
-		gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC]);
+		gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC], false);
 	}
 	gba->romCrc32 = doCrc32(gba->memory.wram, read);
 	return true;
@@ -529,7 +529,7 @@ bool GBALoadROM(struct GBA* gba, struct VFile* vf) {
 		gba->isPristine = false;
 	}
 	if (gba->cpu && gba->memory.activeRegion >= GBA_REGION_ROM0) {
-		gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC]);
+		gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC], false);
 	}
 	GBAHardwareInit(&gba->memory.hw, &((uint16_t*) gba->memory.rom)[GPIO_REG_DATA >> 1]);
 	GBAUnlCartDetect(gba);

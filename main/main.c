@@ -41,6 +41,7 @@
 #include <mgba/core/interface.h>
 #include <mgba/gba/core.h>
 #include <mgba/internal/gba/input.h>
+#include "thirdparty/mgba/src/arm/arm_jit.h"
 
 #include "rom_cache.h"
 #include "profiler.h"
@@ -2600,6 +2601,16 @@ static bool unzip_deflate_to_file(FILE *zip, FILE *out, uint32_t csize, uint32_t
     uint8_t *dict = heap_caps_malloc(ZIP_DICT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     tinfl_decompressor *inflator = heap_caps_malloc(sizeof(tinfl_decompressor),
                                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    // The GBA translator may hold most of the internal RAM: PSRAM does as well
+    if (!in_buf) {
+        in_buf = heap_caps_malloc(ZIP_IO_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!dict) {
+        dict = heap_caps_malloc(ZIP_DICT_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!inflator) {
+        inflator = heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     if (!in_buf || !dict || !inflator) {
         ESP_LOGE(TAG, "ZIP deflate: buffer alloc failed");
         free(in_buf);
@@ -3553,6 +3564,11 @@ static void emu_task(void *arg)
             continue;
         }
         ESP_LOGI(TAG, "mGBA core initialized");
+        // After the core has its IWRAM in internal RAM, before the ROM takes the
+        // free PSRAM. Without memory for it the game runs as well, only slower.
+        if (!ARMJitInit()) {
+            ESP_LOGW(TAG, "GBA translator off");
+        }
 
         apply_runtime_options(core);
         core->opts.mute = !atomic_load(&s_audio_enabled);
@@ -3595,6 +3611,7 @@ static void emu_task(void *arg)
             update_status("ROM load failed");
             audio_codec_set_enabled(false);
             core->deinit(core);
+            ARMJitDeinit();
             continue;
         }
         ESP_LOGI(TAG, "ROM loaded");
@@ -3973,6 +3990,7 @@ static void emu_task(void *arg)
             xSemaphoreGive(s_frame_lock);
         }
         core->deinit(core);
+        ARMJitDeinit();
         release_rom_buffer();
     }
 }

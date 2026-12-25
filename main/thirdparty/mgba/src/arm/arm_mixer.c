@@ -1,9 +1,10 @@
 /* Copyright (c) 2026
  * Finds the MP2K mixer's sample loops in IWRAM and runs arm_mixer_native.S or
- * arm_mixer_stereo.S in their place. From Adafruit Retro Metro; adapted to run
- * from the interpreter (arm_native.c) instead of a block cache.
+ * arm_mixer_stereo.S in their place. From Adafruit Retro Metro; also runs
+ * from the interpreter (arm_native.c) in builds without the block cache.
  */
 #include "arm_mixer.h"
+#include "arm_blockcache.h"
 
 #ifdef MGBA_NATIVE_MIXER
 
@@ -50,9 +51,14 @@ extern uint32_t ARMMixerFixedNative(struct ARMMixerCtx* ctx, uint32_t inner);
 
 bool g_arm_mixer_native = true;
 
-// The assembly skips its fast IWRAM store where a block cache marked a page
-// as holding code (one bit per 64 bytes). Without a block cache no page is.
+// The assembly skips its fast IWRAM store where the block cache marked a page
+// as holding code (one bit per 64 bytes). Without the block cache no page is.
+#ifndef MGBA_DISABLE_BLOCKCACHE
+#define CODE_PAGES (g_arm_bc_wram_pages + 4096 / 32)
+#else
 static uint32_t s_no_code_pages[GBA_SIZE_IWRAM / 64 / 32];
+#define CODE_PAGES s_no_code_pages
+#endif
 
 static const uint32_t s_mono[] = {
 	0xE5956000, // 34: ldr r6, [r5]
@@ -286,7 +292,7 @@ IRAM_ATTR bool ARMMixerRun(struct ARMCore* cpu, unsigned at) {
 	struct ARMMixerCtx c = {
 		.cpu = cpu,
 		.iwram = (uint8_t*)gba->memory.iwram,
-		.pages = s_no_code_pages,
+		.pages = CODE_PAGES,
 		.load8 = mix_load8,
 		.load32 = mix_load32,
 		.store32 = mix_store32,

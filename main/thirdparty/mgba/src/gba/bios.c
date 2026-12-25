@@ -3,6 +3,7 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+#include "arm/arm_blockcache.h"
 #include <mgba/internal/gba/bios.h>
 
 #include <mgba/internal/arm/isa-inlines.h>
@@ -41,9 +42,11 @@ static void _RegisterRamReset(struct GBA* gba) {
 	cpu->memory.store16(cpu, GBA_BASE_IO | GBA_REG_DISPCNT, 0x0080, 0);
 	if (registers & 0x01) {
 		memset(gba->memory.wram, 0, GBA_SIZE_EWRAM);
+		ARMBlockCacheNotifyWRAMRange(GBA_BASE_EWRAM, GBA_SIZE_EWRAM);
 	}
 	if (registers & 0x02) {
 		memset(gba->memory.iwram, 0, GBA_SIZE_IWRAM - 0x200);
+		ARMBlockCacheNotifyWRAMRange(GBA_BASE_IWRAM, GBA_SIZE_IWRAM - 0x200);
 	}
 	if (registers & 0x04) {
 		memset(gba->video.palette, 0, GBA_SIZE_PALETTE_RAM);

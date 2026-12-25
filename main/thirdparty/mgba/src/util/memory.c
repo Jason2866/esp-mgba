@@ -14,7 +14,11 @@ void* anonymousMemoryMap(size_t size) {
 	// access doesn't cross cache lines for hot regions like IWRAM / EWRAM.
 	const size_t alignment = 64;
 	void* memory = NULL;
-	if (size <= 1024 * 1024) {
+	// Leave some internal RAM for others (SD card, audio, menu). Without this,
+	// save data took what the GBA translator had left.
+	const size_t spare = 16 * 1024;
+	if (size <= 1024 * 1024 &&
+	    heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) >= size + spare) {
 		memory = heap_caps_aligned_calloc(alignment, 1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 	}
 	if (!memory) {

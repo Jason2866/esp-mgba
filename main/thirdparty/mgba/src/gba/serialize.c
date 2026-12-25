@@ -186,7 +186,7 @@ bool GBADeserialize(struct GBA* gba, const struct GBASerializedState* state) {
 	// Since this can remap the ROM, we need to do this before we reset the pipeline
 	GBAUnlCartDeserialize(gba, state);
 	gba->memory.activeRegion = -1;
-	gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC]);
+	gba->cpu->memory.setActiveRegion(gba->cpu, gba->cpu->gprs[ARM_PC], true);
 	if (state->biosPrefetch) {
 		LOAD_32(gba->memory.biosPrefetch, 0, &state->biosPrefetch);
 	}

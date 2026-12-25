@@ -59,7 +59,7 @@ BIOS_HOT unsigned ARMBiosFind(const uint32_t* bios, uint32_t offset) {
 
 // CMP: _subtractionS()
 static inline void _cmp(struct ARMCore* cpu, int32_t m, int32_t n) {
-	int32_t d = m - n;
+	int32_t d = (int32_t)((uint32_t)m - (uint32_t)n);
 	cpu->cpsr.flags = 0;
 	cpu->cpsr.n = ARM_SIGN(d);
 	cpu->cpsr.z = !d;

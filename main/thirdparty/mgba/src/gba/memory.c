@@ -13,6 +13,8 @@
 #include <mgba/internal/gba/io.h>
 #include <mgba/internal/gba/serialize.h>
 #include "gba/hle-bios.h"
+#include "arm/arm_blockcache.h"
+#include "arm/arm_jit.h"
 
 #include <mgba-util/math.h>
 #include <mgba-util/memory.h>
@@ -24,6 +26,12 @@
 #define MGBA_HOT IRAM_ATTR
 #else
 #define MGBA_HOT
+#endif
+// With the translator these are the way out for odd cases only
+#ifdef MGBA_JIT
+#define MGBA_HOT_LDM
+#else
+#define MGBA_HOT_LDM MGBA_HOT
 #endif
 
 #ifdef MGBA_ROM_CACHE
@@ -61,7 +69,7 @@ static int16_t  _agbPrintLoad(struct GBA* gba, uint32_t address);
 static uint8_t _deadbeef[4] = { 0x10, 0xB7, 0x10, 0xE7 }; // Illegal instruction on both ARM and Thumb
 static const uint32_t _agbPrintFunc = 0x4770DFFA; // swi 0xFA; bx lr
 
-static MGBA_HOT void GBASetActiveRegion(struct ARMCore* cpu, uint32_t region);
+static MGBA_HOT void GBASetActiveRegion(struct ARMCore* cpu, uint32_t region, bool prefetchOnly);
 int32_t GBAMemoryStall(struct ARMCore* cpu, int32_t wait);
 int32_t GBAMemoryStallVRAM(struct GBA* gba, int32_t wait, int extra);
 
@@ -299,6 +307,7 @@ static void _analyzeForIdleLoop(struct GBA* gba, struct ARMCore* cpu, uint32_t a
 				if ((uint32_t) info.op1.immediate + nextAddress + WORD_SIZE_THUMB * 2 == address) {
 					gba->idleLoop = address;
 					gba->idleOptimization = IDLE_LOOP_REMOVE;
+					ARMJitInvalidate();
 				}
 				gba->idleDetectionStep = -1;
 				return;
@@ -326,6 +335,7 @@ static void __attribute__((noinline)) _GBAIdleLoopStep(struct GBA* gba, struct A
 			++gba->idleDetectionFailures;
 			if (gba->idleDetectionFailures > IDLE_LOOP_THRESHOLD) {
 				gba->idleOptimization = IDLE_LOOP_IGNORE;
+				ARMJitInvalidate();
 			}
 			break;
 		}
@@ -334,9 +344,9 @@ static void __attribute__((noinline)) _GBAIdleLoopStep(struct GBA* gba, struct A
 	}
 }
 
-static MGBA_HOT void _GBASwitchRegion(struct ARMCore* cpu, uint32_t address, int newRegion);
+static MGBA_HOT void _GBASwitchRegion(struct ARMCore* cpu, uint32_t address, bool prefetchOnly, int newRegion);
 
-static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
+static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address, bool prefetchOnly) {
 	struct GBA* gba = (struct GBA*) cpu->master;
 	struct GBAMemory* memory = &gba->memory;
 
@@ -384,10 +394,10 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address) {
 #endif
 	}
 
-	_GBASwitchRegion(cpu, address, newRegion);
+	_GBASwitchRegion(cpu, address, prefetchOnly, newRegion);
 }
 
-static void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint32_t address, int newRegion) {
+static void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint32_t address, bool prefetchOnly, int newRegion) {
 	struct GBA* gba = (struct GBA*) cpu->master;
 	struct GBAMemory* memory = &gba->memory;
 
@@ -441,6 +451,9 @@ static void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint
 #ifdef MGBA_ROM_CACHE
 		if (g_rom_cache_fast_mask) {
 			uint32_t rom_off = address & memory->romMask;
+			// The CPU fetch path keeps this slot mapped directly in
+			// cpu->memory.activeRegion. Protect it from data-read cache misses.
+			rom_cache_set_exec_page(rom_off);
 			const uint8_t *slot = rom_cache_page_for_addr(rom_off);
 			// Point activeRegion directly at the cached page; use PAGE_MASK so
 			// LOAD_32(pc & PAGE_MASK, activeRegion) = slot + offset_within_page.
@@ -470,6 +483,13 @@ static void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint
 		memory->activeRegion = -1;
 		cpu->memory.activeRegion = (uint32_t*) _deadbeef;
 		cpu->memory.activeMask = 0;
+
+		// A cache-page prefetch may cross the end of the ROM even though the
+		// captured instruction is valid. activeMask=0 marks this deferred fetch;
+		// ARM step revalidates the captured instruction before dispatch.
+		if (prefetchOnly) {
+			return;
+		}
 
 		if (!gba->yankedRomSize && mCoreCallbacksListSize(&gba->coreCallbacks)) {
 			mCALLBACKS_INVOKE(gba, coreCrashed);
@@ -560,12 +580,25 @@ static void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint
 	value |= value << 8; \
 	value |= value << 16;
 
+// The stores of an STM stay in the RAM of their first address and wrap there,
+// past the end of its 16 MiB region too: notify the same bytes.
+static inline void _notifyWRAMWrapped(uint32_t base, uint32_t size, uint32_t address, uint32_t bytes) {
+	uint32_t offset = address & (size - 1);
+	if (offset + bytes > size) {
+		ARMBlockCacheNotifyWRAMRange(base | offset, size - offset);
+		ARMBlockCacheNotifyWRAMRange(base, offset + bytes - size);
+	} else {
+		ARMBlockCacheNotifyWRAMRange(base | offset, bytes);
+	}
+}
+
 uint32_t GBALoadBad(struct ARMCore* cpu) {
 	struct GBA* gba = (struct GBA*) cpu->master;
 	uint32_t value = 0;
 	if (gba->performingDMA || cpu->gprs[ARM_PC] - gba->dmaPC == (gba->cpu->executionMode == MODE_THUMB ? WORD_SIZE_THUMB : WORD_SIZE_ARM)) {
 		value = gba->bus;
 	} else {
+		ARMBlockCacheSyncPrefetch(cpu);
 		value = cpu->prefetch[1];
 		if (cpu->executionMode == MODE_THUMB) {
 			/* http://ngemu.com/threads/gba-open-bus.170809/ */
@@ -952,9 +985,11 @@ MGBA_HOT void GBAStore32(struct ARMCore* cpu, uint32_t address, int32_t value, i
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
 		STORE_EWRAM;
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IWRAM:
 		STORE_IWRAM
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IO:
 		STORE_IO;
@@ -1003,10 +1038,12 @@ MGBA_HOT void GBAStore16(struct ARMCore* cpu, uint32_t address, int16_t value, i
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
 		STORE_16(value, address & (GBA_SIZE_EWRAM - 2), memory->wram);
+		ARMBlockCacheNotifyWRAMWrite(address);
 		wait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
 		break;
 	case GBA_REGION_IWRAM:
 		STORE_16(value, address & (GBA_SIZE_IWRAM - 2), memory->iwram);
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IO:
 		GBAIOWrite(gba, address & (OFFSET_MASK - 1), value);
@@ -1148,10 +1185,12 @@ MGBA_HOT void GBAStore8(struct ARMCore* cpu, uint32_t address, int8_t value, int
 	switch (address >> BASE_OFFSET) {
 	case GBA_REGION_EWRAM:
 		((int8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)] = value;
+		ARMBlockCacheNotifyWRAMWrite(address);
 		wait = memory->waitstatesNonseq16[GBA_REGION_EWRAM];
 		break;
 	case GBA_REGION_IWRAM:
 		((int8_t*) memory->iwram)[address & (GBA_SIZE_IWRAM - 1)] = value;
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IO:
 		GBAIOWrite8(gba, address & OFFSET_MASK, value);
@@ -1346,10 +1385,12 @@ void GBAPatch32(struct ARMCore* cpu, uint32_t address, int32_t value, int32_t* o
 	case GBA_REGION_EWRAM:
 		LOAD_32(oldValue, address & (GBA_SIZE_EWRAM - 4), memory->wram);
 		STORE_32(value, address & (GBA_SIZE_EWRAM - 4), memory->wram);
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IWRAM:
 		LOAD_32(oldValue, address & (GBA_SIZE_IWRAM - 4), memory->iwram);
 		STORE_32(value, address & (GBA_SIZE_IWRAM - 4), memory->iwram);
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IO:
 		mLOG(GBA_MEM, STUB, "Unimplemented memory Patch32: 0x%08X", address);
@@ -1392,6 +1433,7 @@ void GBAPatch32(struct ARMCore* cpu, uint32_t address, int32_t value, int32_t* o
 		}
 		LOAD_32(oldValue, address & (GBA_SIZE_ROM0 - 4), gba->memory.rom);
 		STORE_32(value, address & (GBA_SIZE_ROM0 - 4), gba->memory.rom);
+		ARMBlockCacheFlush(); // ROM blocks have no epoch
 		break;
 	case GBA_REGION_SRAM:
 	case GBA_REGION_SRAM_MIRROR:
@@ -1420,10 +1462,12 @@ void GBAPatch16(struct ARMCore* cpu, uint32_t address, int16_t value, int16_t* o
 	case GBA_REGION_EWRAM:
 		LOAD_16(oldValue, address & (GBA_SIZE_EWRAM - 2), memory->wram);
 		STORE_16(value, address & (GBA_SIZE_EWRAM - 2), memory->wram);
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IWRAM:
 		LOAD_16(oldValue, address & (GBA_SIZE_IWRAM - 2), memory->iwram);
 		STORE_16(value, address & (GBA_SIZE_IWRAM - 2), memory->iwram);
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IO:
 		mLOG(GBA_MEM, STUB, "Unimplemented memory Patch16: 0x%08X", address);
@@ -1462,6 +1506,7 @@ void GBAPatch16(struct ARMCore* cpu, uint32_t address, int16_t value, int16_t* o
 		}
 		LOAD_16(oldValue, address & (GBA_SIZE_ROM0 - 2), gba->memory.rom);
 		STORE_16(value, address & (GBA_SIZE_ROM0 - 2), gba->memory.rom);
+		ARMBlockCacheFlush(); // ROM blocks have no epoch
 		break;
 	case GBA_REGION_SRAM:
 	case GBA_REGION_SRAM_MIRROR:
@@ -1502,10 +1547,12 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 	case GBA_REGION_EWRAM:
 		oldValue = ((int8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)];
 		((int8_t*) memory->wram)[address & (GBA_SIZE_EWRAM - 1)] = value;
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IWRAM:
 		oldValue = ((int8_t*) memory->iwram)[address & (GBA_SIZE_IWRAM - 1)];
 		((int8_t*) memory->iwram)[address & (GBA_SIZE_IWRAM - 1)] = value;
+		ARMBlockCacheNotifyWRAMWrite(address);
 		break;
 	case GBA_REGION_IO:
 		mLOG(GBA_MEM, STUB, "Unimplemented memory Patch8: 0x%08X", address);
@@ -1548,6 +1595,7 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 		}
 		oldValue = ((int8_t*) memory->rom)[address & (GBA_SIZE_ROM0 - 1)];
 		((int8_t*) memory->rom)[address & (GBA_SIZE_ROM0 - 1)] = value;
+		ARMBlockCacheFlush(); // ROM blocks have no epoch
 		break;
 	case GBA_REGION_SRAM:
 	case GBA_REGION_SRAM_MIRROR:
@@ -1601,7 +1649,7 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 		} \
 	}
 
-MGBA_HOT uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction, int* cycleCounter) {
+MGBA_HOT_LDM uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction, int* cycleCounter) {
 	struct GBA* gba = (struct GBA*) cpu->master;
 	struct GBAMemory* memory = &gba->memory;
 	uint32_t value;
@@ -1722,7 +1770,7 @@ MGBA_HOT uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mas
 		} \
 	}
 
-MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction, int* cycleCounter) {
+MGBA_HOT_LDM uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction, int* cycleCounter) {
 	struct GBA* gba = (struct GBA*) cpu->master;
 	struct GBAMemory* memory = &gba->memory;
 	uint32_t value;
@@ -1747,14 +1795,21 @@ MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int ma
 	if (region < GBA_REGION_SRAM) {
 		address &= 0xFFFFFFFC;
 	}
+	uint32_t storeAddress = address;
+	uint32_t storeWords = popcount ? (uint32_t) popcount : (uint32_t) popcount32(mask);
+	if (!storeWords) {
+		storeWords = 1;
+	}
 	int wait = memory->waitstatesSeq32[region] - memory->waitstatesNonseq32[region];
 
 	switch (region) {
 	case GBA_REGION_EWRAM:
 		STM_LOOP(STORE_EWRAM);
+		_notifyWRAMWrapped(GBA_BASE_EWRAM, GBA_SIZE_EWRAM, storeAddress, storeWords << 2);
 		break;
 	case GBA_REGION_IWRAM:
 		STM_LOOP(STORE_IWRAM);
+		_notifyWRAMWrapped(GBA_BASE_IWRAM, GBA_SIZE_IWRAM, storeAddress, storeWords << 2);
 		break;
 	case GBA_REGION_IO:
 		STM_LOOP(STORE_IO);
@@ -1803,6 +1858,15 @@ MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int ma
 	return address | addressMisalign;
 }
 
+#ifdef MGBA_JIT
+static void _copyWaitstates(char out[4][16], const struct GBAMemory* memory) {
+	memcpy(out[0], memory->waitstatesSeq16, 16);
+	memcpy(out[1], memory->waitstatesNonseq16, 16);
+	memcpy(out[2], memory->waitstatesSeq32, 16);
+	memcpy(out[3], memory->waitstatesNonseq32, 16);
+}
+#endif
+
 void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	struct GBAMemory* memory = &gba->memory;
 	struct ARMCore* cpu = gba->cpu;
@@ -1814,6 +1878,11 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	int ws2 = (parameters & 0x0300) >> 8;
 	int ws2seq = (parameters & 0x0400) >> 10;
 	int prefetch = parameters & 0x4000;
+#ifdef MGBA_JIT
+	char before[4][16];
+	bool hadPrefetch = memory->prefetch;
+	_copyWaitstates(before, memory);
+#endif
 
 	memory->waitstatesNonseq16[GBA_REGION_SRAM] = memory->waitstatesNonseq16[GBA_REGION_SRAM_MIRROR] = GBA_ROM_WAITSTATES[sram];
 	memory->waitstatesSeq16[GBA_REGION_SRAM] = memory->waitstatesSeq16[GBA_REGION_SRAM_MIRROR] = GBA_ROM_WAITSTATES[sram];
@@ -1837,6 +1906,13 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	memory->waitstatesSeq32[GBA_REGION_ROM2] = memory->waitstatesSeq32[GBA_REGION_ROM2_EX] = 2 * memory->waitstatesSeq16[GBA_REGION_ROM2] + 1;
 
 	memory->prefetch = prefetch;
+#ifdef MGBA_JIT
+	char after[4][16];
+	_copyWaitstates(after, memory);
+	if (memcmp(before, after, sizeof(before)) || hadPrefetch != memory->prefetch) {
+		ARMJitInvalidate();
+	}
+#endif
 
 	cpu->memory.activeSeqCycles32 = memory->waitstatesSeq32[memory->activeRegion];
 	cpu->memory.activeSeqCycles16 = memory->waitstatesSeq16[memory->activeRegion];
@@ -1878,6 +1954,9 @@ void GBAAdjustEWRAMWaitstates(struct GBA* gba, uint16_t parameters) {
 
 	int wait = 15 - ((parameters >> 8) & 0xF);
 	if (wait) {
+		if (memory->waitstatesNonseq16[GBA_REGION_EWRAM] != wait) {
+			ARMJitInvalidate();
+		}
 		memory->waitstatesNonseq16[GBA_REGION_EWRAM] = wait;
 		memory->waitstatesSeq16[GBA_REGION_EWRAM] = wait;
 		memory->waitstatesNonseq32[GBA_REGION_EWRAM] = 2 * wait + 1;
@@ -2013,6 +2092,11 @@ void GBAMemorySerialize(const struct GBAMemory* memory, struct GBASerializedStat
 }
 
 void GBAMemoryDeserialize(struct GBAMemory* memory, const struct GBASerializedState* state) {
+	if (memory->unl.type != GBA_UNL_CART_NONE) {
+		ARMBlockCacheFlush(); // the state may have switched the ROM
+	} else {
+		ARMBlockCacheReplaceWRAM(memory->wram, state->wram, memory->iwram, state->iwram);
+	}
 	memcpy(memory->wram, state->wram, GBA_SIZE_EWRAM);
 	memcpy(memory->iwram, state->iwram, GBA_SIZE_IWRAM);
 }
