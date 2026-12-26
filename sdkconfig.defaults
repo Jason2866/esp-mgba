@@ -65,3 +65,23 @@ CONFIG_FATFS_API_ENCODING_UTF_8=y
 # the heap, in PSRAM and internal RAM. With memory protection on neither is
 # executable. The price: a stray write into code is no longer caught at once.
 CONFIG_ESP_SYSTEM_MEMPROT=n
+
+# Internal RAM is scarce. This code runs from PSRAM as well (SPIRAM_XIP_FROM_PSRAM),
+# so it need not be internal. The emulator is compiled without save/restore calls,
+# see main/CMakeLists.txt: with them it is about 5 % slower.
+CONFIG_COMPILER_SAVE_RESTORE_LIBCALLS=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
+CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
+CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=n
+CONFIG_RMT_ENCODER_FUNC_IN_IRAM=n
+CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM=n
+CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM=n
+CONFIG_LIBC_LOCKS_PLACE_IN_IRAM=n
+
+# Diagnosis only: a release crashes just the same without it
+CONFIG_ESP_SYSTEM_HW_STACK_GUARD=n
+CONFIG_ESP_SYSTEM_HW_PC_RECORD=n
+CONFIG_FREERTOS_INTERRUPT_BACKTRACE=n
+CONFIG_ESP_DEBUG_OCDAWARE=n
+CONFIG_HAL_ASSERTION_DISABLE=y

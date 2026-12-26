@@ -45,6 +45,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         -fno-unwind-tables
         -fno-asynchronous-unwind-tables
         -fno-math-errno
+        -mno-save-restore # CONFIG_COMPILER_SAVE_RESTORE_LIBCALLS, for the rest of the firmware
     )
     target_compile_options(${COMPONENT_LIB} PRIVATE ${MGBA_ESP_FAST_OPTIONS})
     target_compile_options(mgba-esp PRIVATE ${MGBA_ESP_FAST_OPTIONS})

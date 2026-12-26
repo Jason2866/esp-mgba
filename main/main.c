@@ -4070,6 +4070,10 @@ static esp_err_t usb_gamepad_init_esp_err(void)
 
 void app_main(void)
 {
+    // The heap that SPIRAM_MALLOC_RESERVE_INTERNAL adds starts with a minimum of 0,
+    // so min_free in the memory log would be 80 KB too low.
+    heap_caps_monitor_local_minimum_free_size_start();
+
     atomic_store(&s_rom_scan_done, true);
     atomic_store(&s_rom_scan_success, false);
     atomic_store(&s_rom_scan_retry, false);
