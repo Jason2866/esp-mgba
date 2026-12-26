@@ -48,6 +48,8 @@ Jedes [Release](https://github.com/Jason2866/esp-mgba/releases) enthält eine `f
 esptool --chip esp32s31 write-flash 0x0 firmware.factory.bin
 ```
 
+Dabei geht auch die Kopplung eines Bluetooth-Controllers verloren: Er muss danach neu gekoppelt werden.
+
 Danach die SD-Karte wie unter [SD-Karten-Dateien](#sd-karten-dateien) beschrieben vorbereiten.
 
 ## Kompilieren und Flashen
