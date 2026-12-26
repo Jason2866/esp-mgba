@@ -213,7 +213,7 @@ static void handle_command(char *line)
     } else if (strcmp(cmd, "intr") == 0) {
         esp_intr_dump(stdout);
     } else if (strcmp(cmd, "help") == 0) {
-        printf("commands: prof [seconds] | bench [frames] | intr | bt [on|off|pair] | help\n");
+        printf("commands: prof [seconds] | bench [frames] | intr | bt [on|off|pair] (until restart) | help\n");
     } else {
         printf("unknown command: %s (try help)\n", cmd);
     }

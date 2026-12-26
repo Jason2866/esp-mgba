@@ -3601,6 +3601,10 @@ static void emu_task(void *arg)
         }
         char rom_path[ROM_PATH_MAX];
         while (true) {
+            if (atomic_exchange(&s_save_settings, false)) {
+                save_settings_to_sd();
+            }
+
             // If the scan failed, wait for a retry request instead of blocking forever.
             if (atomic_load(&s_rom_scan_done) && !atomic_load(&s_rom_scan_success)) {
                 if (atomic_exchange(&s_rom_scan_retry, false)) {
@@ -3622,10 +3626,6 @@ static void emu_task(void *arg)
                 }
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
-            }
-
-            if (atomic_exchange(&s_save_settings, false)) {
-                save_settings_to_sd();
             }
 
             if (xQueueReceive(s_rom_queue, rom_path, pdMS_TO_TICKS(50)) == pdTRUE) {

@@ -41,6 +41,7 @@ static _Atomic bt_gamepad_state_t s_state = BT_GAMEPAD_OFF;
 static _Atomic uint32_t s_buttons;
 static SemaphoreHandle_t s_hid_event;  // HID host initialized, disconnected or deinitialized
 static _Atomic bool s_connected;
+static _Atomic bool s_hid_ready;       // HID host initialized without an error
 static bool s_found;                   // Bluetooth task only
 static esp_bd_addr_t s_address;
 static int s_sniff_requests;           // Bluetooth task only, like the next one
@@ -135,6 +136,9 @@ static void hid_callback(esp_hidh_cb_event_t event, esp_hidh_cb_param_t *param)
         xSemaphoreGive(s_hid_event);
         break;
     case ESP_HIDH_INIT_EVT:
+        atomic_store(&s_hid_ready, param->init.status == ESP_HIDH_OK);
+        xSemaphoreGive(s_hid_event);
+        break;
     case ESP_HIDH_DEINIT_EVT:
         xSemaphoreGive(s_hid_event);
         break;
@@ -202,9 +206,9 @@ static void gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *par
     }
 }
 
-static void wait_hid_event(void)
+static bool wait_hid_event(void)
 {
-    xSemaphoreTake(s_hid_event, pdMS_TO_TICKS(EVENT_TIMEOUT_MS));
+    return xSemaphoreTake(s_hid_event, pdMS_TO_TICKS(EVENT_TIMEOUT_MS)) == pdTRUE;
 }
 
 static void stop(void)
@@ -266,8 +270,12 @@ static bool start(void)
 
     RETURN_ON_ERROR(esp_bt_hid_host_register_callback(hid_callback));
     xSemaphoreTake(s_hid_event, 0);
+    atomic_store(&s_hid_ready, false);
     RETURN_ON_ERROR(esp_bt_hid_host_init());
-    wait_hid_event();
+    if (!wait_hid_event() || !atomic_load(&s_hid_ready)) {
+        ESP_LOGE(TAG, "HID host not initialized");
+        return false;
+    }
     return true;
 }
 
@@ -294,16 +302,17 @@ void bt_gamepad_set_enabled(bool enable)
 {
     bt_gamepad_state_t state = atomic_load(&s_state);
     bool is_off = state == BT_GAMEPAD_OFF || state == BT_GAMEPAD_FAILED;
-    if (state == BT_GAMEPAD_BUSY || enable != is_off) {
+    // The touch and the console task may both get here: only one of them switches.
+    if (state == BT_GAMEPAD_BUSY || enable != is_off || !set_state_from(state, BT_GAMEPAD_BUSY)) {
         return;
     }
     if (!s_hid_event) {
         s_hid_event = xSemaphoreCreateBinary();
         if (!s_hid_event) {
+            atomic_store(&s_state, state);
             return;
         }
     }
-    atomic_store(&s_state, BT_GAMEPAD_BUSY);
     if (xTaskCreatePinnedToCore(switch_task, "bt_switch", SWITCH_TASK_STACK, enable ? (void *)1 : NULL, 5, NULL,
                                 SWITCH_TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "no memory for the switch task");
