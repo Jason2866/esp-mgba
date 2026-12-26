@@ -52,11 +52,6 @@ static bool set_state_from(bt_gamepad_state_t from, bt_gamepad_state_t to)
     return atomic_compare_exchange_strong(&s_state, &from, to);
 }
 
-static bool switching(void)
-{
-    return atomic_load(&s_state) == BT_GAMEPAD_BUSY;
-}
-
 static void set_connectable(bool on)
 {
     esp_bt_gap_set_scan_mode(on ? ESP_BT_CONNECTABLE : ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
@@ -90,6 +85,19 @@ static void request_sniff(void)
     }
 }
 
+// ON or SEARCHING becomes CONNECTED. Any other state stays: BUSY belongs to the switch task,
+// also when it was set just now. was: the state before.
+static bool set_connected(bt_gamepad_state_t *was)
+{
+    *was = atomic_load(&s_state);
+    while (*was == BT_GAMEPAD_ON || *was == BT_GAMEPAD_SEARCHING) {
+        if (atomic_compare_exchange_weak(&s_state, was, BT_GAMEPAD_CONNECTED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void hid_callback(esp_hidh_cb_event_t event, esp_hidh_cb_param_t *param)
 {
     switch (event) {
@@ -108,9 +116,9 @@ static void hid_callback(esp_hidh_cb_event_t event, esp_hidh_cb_param_t *param)
             ESP_LOGW(TAG, "controller connected");
             atomic_store(&s_connected, true);
             memcpy(s_address, param->open.bd_addr, sizeof(s_address));
-            if (!switching()) {
-                bool searching = atomic_exchange(&s_state, BT_GAMEPAD_CONNECTED) == BT_GAMEPAD_SEARCHING;
-                if (searching) {
+            bt_gamepad_state_t was;
+            if (set_connected(&was)) {
+                if (was == BT_GAMEPAD_SEARCHING) {
                     esp_bt_gap_cancel_discovery();
                 }
                 set_connectable(false);
