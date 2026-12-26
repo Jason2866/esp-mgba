@@ -38,6 +38,10 @@ idf_component_register(
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     target_link_libraries(${COMPONENT_LIB} PRIVATE mgba-esp)
+    # It uses the power manager of the Bluetooth stack, which has no public header.
+    idf_component_get_property(BT_LIB bt COMPONENT_LIB)
+    set_source_files_properties("bt_gamepad.c" PROPERTIES
+        INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:${BT_LIB},INCLUDE_DIRECTORIES>")
     target_link_libraries(mgba-esp idf::heap idf::freertos idf::esp_timer idf::esp_mm idf::hal idf::esp_hw_support)
     set(MGBA_ESP_FAST_OPTIONS
         -O3

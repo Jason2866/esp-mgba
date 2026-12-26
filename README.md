@@ -154,7 +154,7 @@ Bluetooth is off by default and is controlled in the title bar of the ROM list:
 2. Tap `PAIR` (it shows `SEARCHING` for about 30 seconds).
 3. Unplug the controller and hold **Create + PS** until its light bar flashes quickly. The button changes to `CONNECTED`.
 
-A paired controller reconnects with a press of **PS**, also after a restart. Tap `BT ON` to switch Bluetooth off again: it then uses no CPU time and frees about 43 KB of internal RAM. A connected controller takes up to about 30 % of core 0. Only one Bluetooth controller works at a time; USB gamepads work alongside it.
+A paired controller reconnects with a press of **PS**, also after a restart. Tap `BT ON` to switch Bluetooth off again: it then uses no CPU time and frees about 43 KB of internal RAM. A connected controller takes about 10 % of core 0: the firmware limits it to one report every 7.5 ms. Only one Bluetooth controller works at a time; USB gamepads work alongside it.
 
 ### Button mapping
 

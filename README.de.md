@@ -154,7 +154,7 @@ Bluetooth ist ab Werk aus und wird in der Titelleiste der ROM-Liste bedient:
 2. `PAIR` antippen (zeigt etwa 30 Sekunden lang `SEARCHING`).
 3. USB-Kabel vom Controller abziehen und **Create + PS** halten, bis die Lichtleiste schnell blinkt. Die Taste wechselt auf `CONNECTED`.
 
-Ein gekoppelter Controller verbindet sich mit einem Druck auf **PS** wieder, auch nach einem Neustart. `BT ON` antippen schaltet Bluetooth wieder aus: Es kostet dann keine Rechenzeit und gibt etwa 43 KB internes RAM frei. Ein verbundener Controller belegt bis zu etwa 30 % von Kern 0. Über Bluetooth geht nur ein Controller gleichzeitig, USB-Gamepads funktionieren daneben weiter.
+Ein gekoppelter Controller verbindet sich mit einem Druck auf **PS** wieder, auch nach einem Neustart. `BT ON` antippen schaltet Bluetooth wieder aus: Es kostet dann keine Rechenzeit und gibt etwa 43 KB internes RAM frei. Ein verbundener Controller belegt etwa 10 % von Kern 0: Die Firmware begrenzt ihn auf eine Meldung alle 7,5 ms. Über Bluetooth geht nur ein Controller gleichzeitig, USB-Gamepads funktionieren daneben weiter.
 
 ### Tastenbelegung
 

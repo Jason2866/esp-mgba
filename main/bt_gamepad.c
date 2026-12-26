@@ -1,3 +1,6 @@
+// No messages from Bluetooth, like CONFIG_BT_STACK_NO_LOG. Comment out to find errors.
+#define LOG_LOCAL_LEVEL ESP_LOG_NONE
+
 #include "bt_gamepad.h"
 #include "usb_gamepad_decode.h"
 
@@ -14,6 +17,11 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+// Internal to Bluedroid, see request_sniff()
+#include "osi/thread.h"
+#include "stack/btm_api.h"
+#include "stack/btu.h"
+
 static const char *TAG = "bt_gamepad";
 
 #define PAIR_INQUIRY_LEN     24    // in units of 1.28 s
@@ -21,12 +29,22 @@ static const char *TAG = "bt_gamepad";
 #define SWITCH_TASK_STACK    4096
 #define SWITCH_TASK_CORE     0     // like the Bluetooth tasks: core 1 draws and is the bottleneck
 
+// A DualSense sends up to 800 reports a second, which takes a third of core 0. In sniff mode it
+// may only send at a fixed interval, and always its latest state.
+#define SNIFF_INTERVAL       12    // slots of 0.625 ms: 7.5 ms, twice per frame
+#define SNIFF_ATTEMPT        2     // times per interval the controller is asked
+#define SNIFF_MAX_REQUESTS   5     // in a row, for a controller that refuses
+#define SNIFF_STABLE_MS      1000
+#define SNIFF_POST_WAIT_MS   50
+
 static _Atomic bt_gamepad_state_t s_state = BT_GAMEPAD_OFF;
 static _Atomic uint32_t s_buttons;
 static SemaphoreHandle_t s_hid_event;  // HID host initialized, disconnected or deinitialized
 static _Atomic bool s_connected;
 static bool s_found;                   // Bluetooth task only
 static esp_bd_addr_t s_address;
+static int s_sniff_requests;           // Bluetooth task only, like the next one
+static TickType_t s_sniff_since;
 
 static bool set_state_from(bt_gamepad_state_t from, bt_gamepad_state_t to)
 {
@@ -41,6 +59,34 @@ static bool switching(void)
 static void set_connectable(bool on)
 {
     esp_bt_gap_set_scan_mode(on ? ESP_BT_CONNECTABLE : ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+}
+
+static void set_sniff_mode(void *arg)
+{
+    tBTM_PM_PWR_MD mode = {
+        .max = SNIFF_INTERVAL,
+        .min = SNIFF_INTERVAL,
+        .attempt = SNIFF_ATTEMPT,
+        .timeout = 1,
+        .mode = BTM_PM_MD_SNIFF | BTM_PM_MD_FORCE,
+    };
+    tBTM_STATUS status = BTM_SetPowerMode(BTM_PM_SET_ONLY_ID, s_address, &mode);
+    if (status != BTM_CMD_STARTED && status != BTM_CMD_STORED && status != BTM_SUCCESS) {
+        ESP_LOGW(TAG, "sniff mode: error %d", status);
+    }
+}
+
+// ESP-IDF has no public call for this, and by itself enters sniff mode only after 30 s without
+// reports. The power manager of the stack isn't locked: it must be called in the stack's own task.
+static void request_sniff(void)
+{
+    if (s_sniff_requests >= SNIFF_MAX_REQUESTS) {
+        return;
+    }
+    ++s_sniff_requests;
+    if (!osi_thread_post(btu_get_current_thread(), set_sniff_mode, NULL, 0, SNIFF_POST_WAIT_MS)) {
+        ESP_LOGW(TAG, "sniff mode: not requested");
+    }
 }
 
 static void hid_callback(esp_hidh_cb_event_t event, esp_hidh_cb_param_t *param)
@@ -67,6 +113,9 @@ static void hid_callback(esp_hidh_cb_event_t event, esp_hidh_cb_param_t *param)
                     esp_bt_gap_cancel_discovery();
                 }
                 set_connectable(false);
+                s_sniff_requests = 0;
+                s_sniff_since = xTaskGetTickCount();
+                request_sniff();
             }
         } else {
             ESP_LOGW(TAG, "connection failed (%d)", param->open.status);
@@ -125,6 +174,17 @@ static void gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *par
         if (atomic_load(&s_state) == BT_GAMEPAD_SEARCHING &&
                 (!s_found || esp_bt_hid_host_connect(s_address) != ESP_OK)) {
             set_state_from(BT_GAMEPAD_SEARCHING, BT_GAMEPAD_ON);
+        }
+        break;
+    case ESP_BT_GAP_MODE_CHG_EVT:
+        if (param->mode_chg.mode == ESP_BT_PM_MD_SNIFF) {
+            s_sniff_since = xTaskGetTickCount();
+            ESP_LOGW(TAG, "a report every %u us", param->mode_chg.interval * 625u);
+        } else if (atomic_load(&s_connected) && atomic_load(&s_state) == BT_GAMEPAD_CONNECTED) {
+            if (xTaskGetTickCount() - s_sniff_since >= pdMS_TO_TICKS(SNIFF_STABLE_MS)) {
+                s_sniff_requests = 0;
+            }
+            request_sniff();
         }
         break;
     case ESP_BT_GAP_CFM_REQ_EVT:
