@@ -30,9 +30,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
 endif()
 
 idf_component_register(
-    SRCS "main.c" "profiler.c" "usb_gamepad.cpp" "usb_gamepad_decode.cpp"
+    SRCS "main.c" "profiler.c" "usb_gamepad.cpp" "usb_gamepad_decode.cpp" "bt_gamepad.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_board_manager esp_timer heap esp_lcd esp_mm esp_driver_ppa esp_ringbuf esp_rom espressif__esp_lcd_touch espressif__esp_codec_dev espressif__usb esp_driver_gptimer esp_driver_uart
+    REQUIRES bt nvs_flash esp_board_manager esp_timer heap esp_lcd esp_mm esp_driver_ppa esp_ringbuf esp_rom espressif__esp_lcd_touch espressif__esp_codec_dev espressif__usb esp_driver_gptimer esp_driver_uart
     LDFRAGMENTS "ocode_init.lf"
 )
 

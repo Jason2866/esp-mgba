@@ -25,6 +25,7 @@ Das Projekt reduziert mGBA auf den GBA-Kern und enthält Anpassungen für ESP32-
 - Batterie- und Schnellspeicherstände werden neben der jeweiligen ROM in `/roms/gba` gespeichert.
 - Eine optionale GBA-BIOS-Datei wird unterstützt: `/bios/gba_bios.bin`.
 - USB-Host-Gamepad-Unterstützung (PS5 DualSense / DualSense Edge, DualShock 4, generische USB-HID-Gamepads und kabelgebundene XInput-Controller).
+- PS5 DualSense über Bluetooth.
 - Laufzeitoptionen: 1x/2x/Vollbild-Skalierung, linearer/Nächster-Nachbar-Filter, Audio-Umschalter, Lautstärkeregelung, 60 FPS oder maximale Geschwindigkeit, Frame-Skip, FPS-Anzeige.
 - Einstellungen werden in `/sdcard/esp-mgba.cfg` gespeichert.
 
@@ -145,6 +146,18 @@ Per USB-OTG angeschlossene Gamepads werden parallel zu den virtuellen Touch-Tast
 
 - **Unterstützte Controller**: Sony PS5 DualSense (`054C:0CE6`), DualSense Edge (`054C:0DF2`), DualShock 4 (`054C:05C4`, `054C:09CC`), generische USB-HID-Gamepads sowie kabelgebundene XInput-Controller.
 
+### DualSense über Bluetooth
+
+Bluetooth ist ab Werk aus und wird in der Titelleiste der ROM-Liste bedient:
+
+1. `BT OFF` antippen, die Taste wechselt auf `BT ON`.
+2. `PAIR` antippen (zeigt etwa 30 Sekunden lang `SEARCHING`).
+3. USB-Kabel vom Controller abziehen und **Create + PS** halten, bis die Lichtleiste schnell blinkt. Die Taste wechselt auf `CONNECTED`.
+
+Ein gekoppelter Controller verbindet sich mit einem Druck auf **PS** wieder, auch nach einem Neustart. `BT ON` antippen schaltet Bluetooth wieder aus: Es kostet dann keine Rechenzeit und gibt etwa 43 KB internes RAM frei. Ein verbundener Controller belegt bis zu etwa 30 % von Kern 0. Über Bluetooth geht nur ein Controller gleichzeitig, USB-Gamepads funktionieren daneben weiter.
+
+### Tastenbelegung
+
 | PS5 DualSense / Controller | GBA-Funktion |
 | --- | --- |
 | `Steuerkreuz (D-Pad)` / `Linker Stick` | GBA-Steuerkreuz (`UP` / `DOWN` / `LEFT` / `RIGHT`) |
@@ -173,7 +186,7 @@ Auf `MENU` im Spielbereich tippen, um die Emulation zu pausieren und das Menü z
 | `60 FPS` / `MAX` | Geschwindigkeit: `60 FPS` = wie die Originalkonsole, `MAX` = so schnell, wie die Bilder gezeichnet und angezeigt werden können |
 | `FSKIP` | Frame-Skip-Stufe umschalten, Bereich 0 bis 5 |
 | `FPS` | FPS-Anzeige ein-/ausschalten |
-| `SCALE` | Bildschirmskalierung umschalten: `1x`, `2x` und `FULL`. `1x` zeigt das originale 240×160-Bild ohne Vergrößerung, `FULL` füllt den Bildschirm ohne Touch-Tasten, dafür ist ein USB-Gamepad nötig |
+| `SCALE` | Bildschirmskalierung umschalten: `1x`, `2x` und `FULL`. `1x` zeigt das originale 240×160-Bild ohne Vergrößerung, `FULL` füllt den Bildschirm ohne Touch-Tasten, dafür ist ein Gamepad nötig |
 | `LIN` / `NN` | 2x-Skalierungsfilter umschalten: `LIN` = PPA-linearer Filter, `NN` = Nächster-Nachbar-Pixel-Vergrößerung |
 | `BIOS` | BIOS-Überspringen/Ausführen-Modus umschalten |
 | `ASYNC` | Audio-Synchronisierungsoption umschalten |
@@ -203,6 +216,7 @@ skip_bios=1
 audio_sync=0
 video_sync=0
 show_fps=0
+bluetooth=0
 scale_linear=1
 game_scale=2
 ```

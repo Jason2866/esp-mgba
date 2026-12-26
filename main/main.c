@@ -44,6 +44,7 @@
 
 #include "rom_cache.h"
 #include "profiler.h"
+#include "bt_gamepad.h"
 #include "usb_gamepad.h"
 
 #include "miniz.h"
@@ -116,6 +117,13 @@
 #define GAME_MENU_Y        36
 #define GAME_MENU_W        424
 #define GAME_MENU_H        432
+// Bluetooth buttons in the title bar of the ROM menu
+#define BT_BUTTON_Y        32
+#define BT_BUTTON_H        36
+#define BT_TOGGLE_X        284
+#define BT_TOGGLE_W        110
+#define BT_PAIR_X          404
+#define BT_PAIR_W          150
 
 #define RGB565(r, g, b)    (uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | (((b) & 0xF8) >> 3))
 #define KEY_MASK(key)      (1U << (key))
@@ -228,6 +236,8 @@ static _Atomic bool s_skip_bios;
 static _Atomic bool s_audio_sync;
 static _Atomic bool s_video_sync;
 static _Atomic bool s_show_fps;
+static _Atomic bool s_bluetooth;
+static _Atomic bool s_save_settings;  // asks the emulator task, which owns the SD card
 static _Atomic bool s_scale_linear = true;
 static _Atomic uint8_t s_game_scale;
 static _Atomic size_t s_rom_list_offset;
@@ -848,6 +858,40 @@ static void draw_changed_buttons(uint32_t old_keys, uint32_t new_keys)
     ui_unlock();
 }
 
+static void draw_label_button(int x, int w, const char *label, uint16_t fill)
+{
+    draw_soft_button(x, BT_BUTTON_Y, w, BT_BUTTON_H, fill, RGB565(210, 220, 220));
+    int text_w = (int)strlen(label) * (FONT_W + 1) * 2 - 2;
+    draw_text(x + (w - text_w) / 2, BT_BUTTON_Y + (BT_BUTTON_H - FONT_H * 2) / 2, label,
+              RGB565(245, 248, 240), 2, w - 4);
+}
+
+static void draw_bluetooth_buttons(void)
+{
+    const uint16_t gray = RGB565(52, 66, 76), blue = RGB565(48, 110, 132);
+    switch (bt_gamepad_state()) {
+    case BT_GAMEPAD_OFF:
+        draw_label_button(BT_TOGGLE_X, BT_TOGGLE_W, "BT OFF", gray);
+        return;
+    case BT_GAMEPAD_BUSY:
+        draw_label_button(BT_TOGGLE_X, BT_TOGGLE_W, "BT ...", gray);
+        return;
+    case BT_GAMEPAD_FAILED:
+        draw_label_button(BT_TOGGLE_X, BT_TOGGLE_W, "BT ERR", RGB565(112, 48, 48));
+        return;
+    case BT_GAMEPAD_ON:
+        draw_label_button(BT_PAIR_X, BT_PAIR_W, "PAIR", gray);
+        break;
+    case BT_GAMEPAD_SEARCHING:
+        draw_label_button(BT_PAIR_X, BT_PAIR_W, "SEARCHING", RGB565(118, 88, 34));
+        break;
+    case BT_GAMEPAD_CONNECTED:
+        draw_label_button(BT_PAIR_X, BT_PAIR_W, "CONNECTED", RGB565(48, 126, 62));
+        break;
+    }
+    draw_label_button(BT_TOGGLE_X, BT_TOGGLE_W, "BT ON", blue);
+}
+
 static void draw_rom_menu(bool scanning)
 {
     ui_lock();
@@ -860,6 +904,7 @@ static void draw_rom_menu(bool scanning)
     fill_rect(40, 26, s_lcd_width - 80, 48, RGB565(32, 44, 54));
     draw_border(40, 26, s_lcd_width - 80, 48, RGB565(180, 198, 204));
     draw_text(58, 40, "SELECT ROM", RGB565(235, 240, 230), FONT_SCALE, s_lcd_width - 116);
+    draw_bluetooth_buttons();
 
     size_t offset = atomic_load(&s_rom_list_offset);
     if (offset >= count) {
@@ -1535,6 +1580,11 @@ static void load_settings_from_sd(void)
             if (parse_bool_setting(value, &show)) {
                 atomic_store(&s_show_fps, show);
             }
+        } else if (strcmp(key, "bluetooth") == 0) {
+            bool bluetooth;
+            if (parse_bool_setting(value, &bluetooth)) {
+                atomic_store(&s_bluetooth, bluetooth);
+            }
         } else if (strcmp(key, "scale_linear") == 0) {
             bool linear;
             if (parse_bool_setting(value, &linear)) {
@@ -1570,6 +1620,7 @@ static void save_settings_to_sd(void)
     fprintf(file, "audio_sync=%u\n", atomic_load(&s_audio_sync) ? 1U : 0U);
     fprintf(file, "video_sync=%u\n", atomic_load(&s_video_sync) ? 1U : 0U);
     fprintf(file, "show_fps=%u\n", atomic_load(&s_show_fps) ? 1U : 0U);
+    fprintf(file, "bluetooth=%u\n", atomic_load(&s_bluetooth) ? 1U : 0U);
     fprintf(file, "scale_linear=%u\n", atomic_load(&s_scale_linear) ? 1U : 0U);
     fprintf(file, "game_scale=%u\n", (unsigned)atomic_load(&s_game_scale));
     if (s_last_rom_path[0]) {
@@ -3107,6 +3158,12 @@ static void init_touch_interrupt(void)
     }
 }
 
+// All controllers, USB and Bluetooth.
+static uint32_t gamepad_buttons(void)
+{
+    return usb_gamepad_get_buttons() | bt_gamepad_get_buttons();
+}
+
 static uint32_t map_usb_pad_to_gba_keys(uint32_t pad, bool *menu_pressed)
 {
     uint32_t keys = 0;
@@ -3218,6 +3275,7 @@ static void touch_task(void *arg)
     int64_t ui_guard_until_us = 0;
     uint32_t last_pad = 0;
     int64_t pad_repeat_at_us = 0;
+    bt_gamepad_state_t last_bt_state = bt_gamepad_state();
     while (true) {
         if (s_touch_irq_mode) {
             // The USB gamepad raises no touch interrupt: outside the game keep polling it.
@@ -3244,7 +3302,7 @@ static void touch_task(void *arg)
             last_rom_index = SIZE_MAX;
             last_menu_cmd = EMU_CMD_NONE;
             // Buttons still held from the previous screen do not count as presses.
-            last_pad = usb_gamepad_get_buttons();
+            last_pad = gamepad_buttons();
         }
         last_ui_mode = ui_mode;
         last_rom_menu_ready = rom_menu_ready;
@@ -3313,6 +3371,22 @@ static void touch_task(void *arg)
                                 }
                             }
                         }
+                        for (uint8_t point = 0; point < point_num && !ui_touch_latched; ++point) {
+                            if (point_in_rect(points[point].x, points[point].y, BT_TOGGLE_X, BT_BUTTON_Y,
+                                              BT_TOGGLE_W, BT_BUTTON_H) &&
+                                    bt_gamepad_state() != BT_GAMEPAD_BUSY) {
+                                bool enable = bt_gamepad_state() == BT_GAMEPAD_OFF ||
+                                              bt_gamepad_state() == BT_GAMEPAD_FAILED;
+                                bt_gamepad_set_enabled(enable);
+                                atomic_store(&s_bluetooth, enable);
+                                atomic_store(&s_save_settings, true);
+                                ui_touch_latched = true;
+                            } else if (point_in_rect(points[point].x, points[point].y, BT_PAIR_X, BT_BUTTON_Y,
+                                                     BT_PAIR_W, BT_BUTTON_H)) {
+                                bt_gamepad_pair();
+                                ui_touch_latched = true;
+                            }
+                        }
                         for (uint8_t point = 0; point < point_num && selected_rom == SIZE_MAX; ++point) {
                             if (s_rom_count > ROM_VISIBLE_MAX &&
                                     point_in_rect(points[point].x, points[point].y, 686, 96, 58, 58)) {
@@ -3352,8 +3426,13 @@ static void touch_task(void *arg)
             }
         }
 
+        if (ui_mode == UI_MODE_ROM_SELECT && rom_menu_ready && bt_gamepad_state() != last_bt_state) {
+            last_bt_state = bt_gamepad_state();
+            draw_rom_menu(!atomic_load(&s_rom_scan_done));
+        }
+
         if (ui_mode == UI_MODE_ROM_SELECT && rom_menu_ready && selected_rom == SIZE_MAX) {
-            uint32_t pad = usb_gamepad_get_buttons();
+            uint32_t pad = gamepad_buttons();
             if (in_ui_guard) {
                 last_pad = pad;
             } else {
@@ -3363,7 +3442,7 @@ static void touch_task(void *arg)
 
         if (ui_mode == UI_MODE_GAME) {
             bool usb_menu_pressed = false;
-            map_usb_pad_to_gba_keys(usb_gamepad_get_buttons(), &usb_menu_pressed);
+            map_usb_pad_to_gba_keys(gamepad_buttons(), &usb_menu_pressed);
             if (usb_menu_pressed) {
                 menu_pressed = true;
             }
@@ -3484,6 +3563,9 @@ static void emu_task(void *arg)
         update_status_detail("STARTING", "LOADING SETTINGS", "");
         load_settings_from_sd();
     }
+    if (atomic_load(&s_bluetooth)) {
+        bt_gamepad_set_enabled(true);
+    }
 
     while (true) {
         while (!atomic_load(&s_rom_scan_done)) {
@@ -3540,6 +3622,10 @@ static void emu_task(void *arg)
                 }
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
+            }
+
+            if (atomic_exchange(&s_save_settings, false)) {
+                save_settings_to_sd();
             }
 
             if (xQueueReceive(s_rom_queue, rom_path, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -3872,7 +3958,7 @@ static void emu_task(void *arg)
                 core->setVideoBuffer(core, s_active_framebuffer, GBA_WIDTH);
                 last_video_buffer = s_active_framebuffer;
             }
-            uint32_t keys = atomic_load(&s_keys) | map_usb_pad_to_gba_keys(usb_gamepad_get_buttons(), NULL);
+            uint32_t keys = atomic_load(&s_keys) | map_usb_pad_to_gba_keys(gamepad_buttons(), NULL);
             if (bench_frames < bench_target) {
                 bench_keys |= keys != 0;
                 keys = 0; // the benchmark frames run without input, so every run is the same
@@ -4087,6 +4173,7 @@ void app_main(void)
     atomic_store(&s_audio_sync, false);
     atomic_store(&s_video_sync, false);
     atomic_store(&s_show_fps, false);
+    atomic_store(&s_bluetooth, false);
     atomic_store(&s_scale_linear, true);
     atomic_store(&s_game_scale, DEFAULT_GBA_SCALE);
 

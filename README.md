@@ -25,6 +25,7 @@ The project trims mGBA down to the GBA core and includes ESP32-S31-specific adap
 - Battery saves and save states are stored alongside each ROM in `/roms/gba`.
 - Optional GBA BIOS file: `/bios/gba_bios.bin`.
 - USB Host gamepad support (PS5 DualSense / DualSense Edge, DualShock 4, generic USB HID gamepads, and wired XInput controllers).
+- PS5 DualSense over Bluetooth.
 - Runtime options: 1x/2x/full-screen display scaling, linear/nearest-neighbor filter, audio toggle, volume control, 60 FPS or maximum speed, frame skip, FPS display.
 - Settings are saved to `/sdcard/esp-mgba.cfg`.
 
@@ -145,6 +146,18 @@ USB gamepads connected via USB OTG are supported alongside the on-screen touch c
 
 - **Supported controllers**: Sony PS5 DualSense (`054C:0CE6`), DualSense Edge (`054C:0DF2`), DualShock 4 (`054C:05C4`, `054C:09CC`), generic USB HID gamepads, and wired XInput controllers.
 
+### DualSense over Bluetooth
+
+Bluetooth is off by default and is controlled in the title bar of the ROM list:
+
+1. Tap `BT OFF`; the button changes to `BT ON`.
+2. Tap `PAIR` (it shows `SEARCHING` for about 30 seconds).
+3. Unplug the controller and hold **Create + PS** until its light bar flashes quickly. The button changes to `CONNECTED`.
+
+A paired controller reconnects with a press of **PS**, also after a restart. Tap `BT ON` to switch Bluetooth off again: it then uses no CPU time and frees about 43 KB of internal RAM. A connected controller takes up to about 30 % of core 0. Only one Bluetooth controller works at a time; USB gamepads work alongside it.
+
+### Button mapping
+
 | PS5 DualSense / Controller | GBA Function |
 | --- | --- |
 | `D-Pad` / `Left Stick` | GBA D-pad (`UP` / `DOWN` / `LEFT` / `RIGHT`) |
@@ -173,7 +186,7 @@ Tap `MENU` on the game screen to pause emulation and open the menu.
 | `60 FPS` / `MAX` | Speed: `60 FPS` = like the original console, `MAX` = as fast as the pictures can be drawn and shown |
 | `FSKIP` | Cycle frame skip level, range 0 to 5 |
 | `FPS` | Toggle FPS display on/off |
-| `SCALE` | Cycle display scale: `1x`, `2x`, and `FULL`. `1x` shows the original 240×160 image without upscaling, `FULL` fills the screen without on-screen buttons, so it needs a USB gamepad |
+| `SCALE` | Cycle display scale: `1x`, `2x`, and `FULL`. `1x` shows the original 240×160 image without upscaling, `FULL` fills the screen without on-screen buttons, so it needs a gamepad |
 | `LIN` / `NN` | Switch 2x upscaling filter: `LIN` = PPA linear filtering, `NN` = nearest-neighbor pixel scaling |
 | `BIOS` | Toggle BIOS skip/run mode |
 | `ASYNC` | Toggle audio sync option |
@@ -203,6 +216,7 @@ skip_bios=1
 audio_sync=0
 video_sync=0
 show_fps=0
+bluetooth=0
 scale_linear=1
 game_scale=2
 ```
