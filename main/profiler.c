@@ -2,6 +2,7 @@
 // Adafruit Retro Metro's benchmark build.
 
 #include "profiler.h"
+#include "bt_gamepad.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -176,7 +177,19 @@ static void handle_command(char *line)
     if (!cmd) {
         return;
     }
-    if (strcmp(cmd, "prof") == 0) {
+    if (strcmp(cmd, "bt") == 0) {
+        static const char *const names[] = { "off", "busy", "on", "searching", "connected", "failed" };
+        const char *arg = strtok(NULL, " ");
+        if (arg && strcmp(arg, "pair") == 0) {
+            bt_gamepad_pair();
+        } else if (arg) {
+            bt_gamepad_set_enabled(strcmp(arg, "on") == 0);
+        }
+        printf("bluetooth %s, buttons %05lx, internal RAM free %u, largest %u\n", names[bt_gamepad_state()],
+               (unsigned long)bt_gamepad_get_buttons(),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    } else if (strcmp(cmd, "prof") == 0) {
         char *arg = strtok(NULL, " \t");
         unsigned seconds = arg ? (unsigned)strtoul(arg, NULL, 10) : 10;
         if (seconds == 0 || seconds > 120) {
@@ -200,7 +213,7 @@ static void handle_command(char *line)
     } else if (strcmp(cmd, "intr") == 0) {
         esp_intr_dump(stdout);
     } else if (strcmp(cmd, "help") == 0) {
-        printf("commands: prof [seconds] | bench [frames] | intr | help\n");
+        printf("commands: prof [seconds] | bench [frames] | intr | bt [on|off|pair] (until restart) | help\n");
     } else {
         printf("unknown command: %s (try help)\n", cmd);
     }

@@ -30,14 +30,18 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
 endif()
 
 idf_component_register(
-    SRCS "main.c" "profiler.c" "usb_gamepad.cpp" "usb_gamepad_decode.cpp"
+    SRCS "main.c" "profiler.c" "usb_gamepad.cpp" "usb_gamepad_decode.cpp" "bt_gamepad.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_board_manager esp_timer heap esp_lcd esp_mm esp_driver_ppa esp_ringbuf esp_rom espressif__esp_lcd_touch espressif__esp_codec_dev espressif__usb esp_driver_gptimer esp_driver_uart
+    REQUIRES bt nvs_flash esp_board_manager esp_timer heap esp_lcd esp_mm esp_driver_ppa esp_ringbuf esp_rom espressif__esp_lcd_touch espressif__esp_codec_dev espressif__usb esp_driver_gptimer esp_driver_uart
     LDFRAGMENTS "ocode_init.lf"
 )
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     target_link_libraries(${COMPONENT_LIB} PRIVATE mgba-esp)
+    # It uses the power manager of the Bluetooth stack, which has no public header.
+    idf_component_get_property(BT_LIB bt COMPONENT_LIB)
+    set_source_files_properties("bt_gamepad.c" PROPERTIES
+        INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:${BT_LIB},INCLUDE_DIRECTORIES>")
     target_link_libraries(mgba-esp idf::heap idf::freertos idf::esp_timer idf::esp_mm idf::hal idf::esp_hw_support)
     set(MGBA_ESP_FAST_OPTIONS
         -O3
@@ -45,6 +49,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
         -fno-unwind-tables
         -fno-asynchronous-unwind-tables
         -fno-math-errno
+        -mno-save-restore # CONFIG_COMPILER_SAVE_RESTORE_LIBCALLS, for the rest of the firmware
     )
     target_compile_options(${COMPONENT_LIB} PRIVATE ${MGBA_ESP_FAST_OPTIONS})
     target_compile_options(mgba-esp PRIVATE ${MGBA_ESP_FAST_OPTIONS})

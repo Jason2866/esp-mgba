@@ -71,6 +71,9 @@ void usb_pad_layout_xinput(usb_pad_layout_t *layout);
 bool usb_pad_decode(const usb_pad_layout_t *layout, const uint8_t *report, uint16_t len,
                     uint32_t *buttons);
 
+// Report of a DualSense over Bluetooth, report ID included.
+bool usb_pad_decode_bt(const uint8_t *report, uint16_t len, uint32_t *buttons);
+
 const char *usb_pad_button_name(unsigned bit_index);
 
 #ifdef __cplusplus

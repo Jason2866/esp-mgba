@@ -1411,8 +1411,7 @@ CONFIG_COMPILER_STACK_CHECK_MODE_NONE=y
 # CONFIG_COMPILER_NO_MERGE_CONSTANTS is not set
 # default:
 # CONFIG_COMPILER_WARN_WRITE_STRINGS is not set
-# default:
-# CONFIG_COMPILER_SAVE_RESTORE_LIBCALLS is not set
+CONFIG_COMPILER_SAVE_RESTORE_LIBCALLS=y
 # default:
 # CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS is not set
 CONFIG_COMPILER_DISABLE_GCC12_WARNINGS=y
@@ -1448,12 +1447,30 @@ CONFIG_COMPILER_CXX_GLIBCXX_CONSTEXPR_NO_CHANGE=y
 #
 # Bluetooth
 #
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+# CONFIG_BT_NIMBLE_ENABLED is not set
+# CONFIG_BT_CONTROLLER_ONLY is not set
 # default:
-# CONFIG_BT_ENABLED is not set
+CONFIG_BT_CONTROLLER_ENABLED=y
+# default:
+# CONFIG_BT_CONTROLLER_DISABLED is not set
 
 #
 # Common Options
 #
+# default:
+CONFIG_BT_ALARM_MAX_NUM=50
+
+#
+# OSAL (OS abstraction layer)
+#
+# default:
+# CONFIG_BT_OSAL_ENABLED is not set
+# end of OSAL (OS abstraction layer)
+
+# default:
+CONFIG_BT_SMP_CRYPTO_STACK_TINYCRYPT=y
 
 #
 # BT Logs
@@ -1482,7 +1499,410 @@ CONFIG_COMPILER_CXX_GLIBCXX_CONSTEXPR_NO_CHANGE=y
 # default:
 # CONFIG_BT_LE_USED_MEM_STATISTICS_ENABLED is not set
 # end of Common Options
+
+#
+# Bluedroid Options
+#
+# default:
+CONFIG_BT_BTC_TASK_STACK_SIZE=3072
+CONFIG_BT_BLUEDROID_PINNED_TO_CORE_0=y
+# CONFIG_BT_BLUEDROID_PINNED_TO_CORE_1 is not set
+# default:
+CONFIG_BT_BLUEDROID_PINNED_TO_CORE=0
+# default:
+CONFIG_BT_BTU_TASK_STACK_SIZE=4352
+# default:
+CONFIG_BT_BLUEDROID_ESP_COEX_VSC=y
+CONFIG_BT_CLASSIC_ENABLED=y
+# default:
+CONFIG_BT_CLASSIC_MAX_RECONNECT_ON_COLLISION=5
+# default:
+# CONFIG_BT_CLASSIC_ENABLE_POWER_CTRL_VSC is not set
+# default:
+# CONFIG_BT_ENC_KEY_SIZE_CTRL_STD is not set
+# default:
+CONFIG_BT_ENC_KEY_SIZE_CTRL_VSC=y
+# default:
+# CONFIG_BT_ENC_KEY_SIZE_CTRL_NONE is not set
+# default:
+CONFIG_BT_CLASSIC_ENABLE_ENC_KEY_SIZE_CTRL_VSC=y
+# default:
+# CONFIG_BT_CLASSIC_BQB_ENABLED is not set
+# default:
+# CONFIG_BT_A2DP_ENABLE is not set
+# default:
+# CONFIG_BT_SPP_ENABLED is not set
+# default:
+# CONFIG_BT_L2CAP_ENABLED is not set
+# default:
+# CONFIG_BT_SDP_COMMON_ENABLED is not set
+# default:
+CONFIG_BT_SDP_PAD_LEN=300
+# default:
+CONFIG_BT_SDP_ATTR_LEN=300
+# default:
+# CONFIG_BT_HFP_ENABLE is not set
+CONFIG_BT_HID_ENABLED=y
+CONFIG_BT_HID_HOST_ENABLED=y
+# CONFIG_BT_HID_DEVICE_ENABLED is not set
+# default:
+CONFIG_BT_HID_REMOVE_DEVICE_BONDING_ENABLED=y
+# default:
+# CONFIG_BT_PBAC_ENABLED is not set
+
+#
+# Bluedroid debug option
+#
+# default:
+# CONFIG_BT_BLUEDROID_MEM_DEBUG is not set
+# default:
+# CONFIG_BT_BLUEDROID_MEM_STATS is not set
+# default:
+# CONFIG_BT_BLUEDROID_THREAD_DEBUG is not set
+# end of Bluedroid debug option
+
+CONFIG_BT_STACK_NO_LOG=y
+# default:
+CONFIG_BT_ACL_CONNECTIONS=4
+CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
+CONFIG_BT_BLUEDROID_TASK_STACK_IN_EXT_MEM=y
+CONFIG_BT_BLUEDROID_BTU_TASK_STACK_IN_EXT_MEM=y
+CONFIG_BT_BLUEDROID_HCI_TASK_STACK_IN_EXT_MEM=y
+CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY=y
+# default:
+CONFIG_BT_SMP_ENABLE=y
+# default:
+CONFIG_BT_SMP_MAX_BONDS=15
+# default:
+CONFIG_BT_MAX_DEVICE_NAME_LEN=32
+# default:
+# CONFIG_BT_ABORT_WHEN_ALLOCATION_FAILS is not set
+# end of Bluedroid Options
+
+#
+# Controller Options
+#
+# CONFIG_BTDM_CTRL_MODE_BLE_ONLY is not set
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
+# CONFIG_BTDM_CTRL_MODE_BTDM is not set
+CONFIG_BT_CTRL_PINNED_TO_CORE_CHOICE_0=y
+# CONFIG_BT_CTRL_PINNED_TO_CORE_CHOICE_1 is not set
+# default:
+CONFIG_BT_CTRL_PINNED_TO_CORE=0
+# default:
+CONFIG_BT_CTRL_TASK_STACK_SIZE=4096
+CONFIG_BT_CTRL_ALLOW_MALLOC_FROM_SPIRAM=y
+# default:
+# CONFIG_BT_CTRL_SLEEP_ENABLE is not set
+# default:
+CONFIG_BT_DUAL_MODE_ARCH=y
+# default:
+CONFIG_BT_CTRL_BREDR_ENABLE=y
+
+#
+# Bluetooth controller HCI
+#
+# default:
+CONFIG_BT_CTRL_HCI_CMD_NUM=5
+# default:
+CONFIG_BT_CTRL_HCI_INTERFACE_USE_RAM=y
+# default:
+# CONFIG_BT_CTRL_HCI_INTERFACE_USE_UART is not set
+# default:
+# CONFIG_BT_CTRL_NONBLOCK_CMD_BUF is not set
+# end of Bluetooth controller HCI
+
+#
+# BR/EDR Controller Options
+#
+# default:
+CONFIG_BT_CTRL_BR_EDR_MAX_ACL_CONN=2
+# default:
+CONFIG_BT_CTRL_BR_EDR_ACL_LINK_ENABLE=y
+
+#
+# ACL Tx/Rx buffer number configurations
+#
+# default:
+CONFIG_BT_CTRL_BR_EDR_ACLU_TX_BUF_NB=4
+# default:
+CONFIG_BT_CTRL_BR_EDR_DYNAMIC_ACLU_TX_BUF_NB=0
+# default:
+CONFIG_BT_CTRL_BR_EDR_ACLU_RX_BUF_NB=6
+# end of ACL Tx/Rx buffer number configurations
+
+# default:
+CONFIG_BT_CTRL_BR_EDR_MAX_SYNC_CONN=0
+# default:
+# CONFIG_BT_CTRL_BR_EDR_TEST_MODE_EN is not set
+# default:
+CONFIG_BT_CTRL_BR_EDR_RS_MAX_SLOT_RESTORE_EN=y
+# default:
+# CONFIG_BT_CTRL_BR_EDR_APB_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_APB_EXT_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_CPB_TX_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_CPB_RX_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_HOLD_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_LK_STORE_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_DTM_EN is not set
+# default:
+# CONFIG_BT_CTRL_BR_EDR_TX_CCA_ENABLED is not set
+
+#
+# TX Power Level settings
+#
+# default:
+CONFIG_BT_CTRL_BR_EDR_TX_PWR_ACL_MIN=-13
+# default:
+CONFIG_BT_CTRL_BR_EDR_TX_PWR_ACL_MAX=4
+# default:
+CONFIG_BT_CTRL_BR_EDR_TX_PWR_PAGE=4
+# default:
+CONFIG_BT_CTRL_BR_EDR_TX_PWR_PSCAN=4
+# default:
+CONFIG_BT_CTRL_BR_EDR_TX_PWR_ISCAN=4
+# default:
+# CONFIG_BT_CTRL_BR_EDR_DYNAMIC_TX_PWR_EN is not set
+# end of TX Power Level settings
+
+#
+# BR/EDR Vendor Specific HCI Commands and Events
+#
+# default:
+CONFIG_BT_CTRL_BR_EDR_LEGACY_AUTH_VENDOR_EVT=y
+# end of BR/EDR Vendor Specific HCI Commands and Events
+# end of BR/EDR Controller Options
+
+# default:
+CONFIG_BT_CTRL_MULTI_LINK_ENABLED=y
+# default:
+CONFIG_BT_CTRL_LE_SUPPORT_MEM_RES=y
+# end of Controller Options
+
+# default:
+# CONFIG_BT_HCI_LOG_DEBUG_EN is not set
+
+#
+# BLE ISO Options
+#
+# default:
+# CONFIG_BT_ISO_PERIPHERAL is not set
+# default:
+# CONFIG_BT_ISO_CENTRAL is not set
+# default:
+# CONFIG_BT_ISO_BROADCASTER is not set
+# default:
+# CONFIG_BT_ISO_SYNC_RECEIVER is not set
+# end of BLE ISO Options
+
+#
+# BLE Audio Options
+#
+
+#
+# AICS Options
+#
+# default:
+CONFIG_BT_AICS_MAX_INSTANCE_COUNT=0
+# default:
+CONFIG_BT_AICS_CLIENT_MAX_INSTANCE_COUNT=0
+# end of AICS Options
+
+#
+# ASCS Options
+#
+# default:
+# CONFIG_BT_ASCS is not set
+# end of ASCS Options
+
+#
+# BAP Options
+#
+# default:
+# CONFIG_BT_BAP_UNICAST_SERVER is not set
+# default:
+# CONFIG_BT_BAP_UNICAST_CLIENT is not set
+# default:
+CONFIG_BT_AUDIO_CODEC_CFG_MAX_DATA_SIZE=19
+# default:
+CONFIG_BT_AUDIO_CODEC_CFG_MAX_METADATA_SIZE=20
+# default:
+CONFIG_BT_BAP_BASS_MAX_SUBGROUPS=1
+# default:
+CONFIG_BT_AUDIO_CODEC_CAP_MAX_DATA_SIZE=19
+# default:
+CONFIG_BT_AUDIO_CODEC_CAP_MAX_METADATA_SIZE=4
+# default:
+# CONFIG_BT_BAP_BROADCAST_SOURCE is not set
+# default:
+# CONFIG_BT_BAP_SCAN_DELEGATOR is not set
+# default:
+# CONFIG_BT_BAP_BROADCAST_ASSISTANT is not set
+# default:
+# CONFIG_BT_BAP_DEBUG_STREAM_DATA is not set
+# default:
+CONFIG_BT_BAP_DEBUG_STREAM_SEQ_NUM=y
+# end of BAP Options
+
+#
+# CAP Options
+#
+# end of CAP Options
+
+#
+# TBS Options
+#
+# default:
+# CONFIG_BT_TBS is not set
+# default:
+# CONFIG_BT_TBS_CLIENT_GTBS is not set
+# default:
+# CONFIG_BT_TBS_CLIENT_TBS is not set
+# end of TBS Options
+
+#
+# CCP Options
+#
+# end of CCP Options
+
+#
+# CSIP Options
+#
+# default:
+# CONFIG_BT_CSIP_SET_MEMBER is not set
+# default:
+# CONFIG_BT_CSIP_SET_COORDINATOR is not set
+# end of CSIP Options
+
+#
+# GMAP Options
+#
+# end of GMAP Options
+
+#
+# MCS Options
+#
+# default:
+# CONFIG_BT_MCC is not set
+# end of MCS Options
+
+#
+# MCTL Options
+#
+# default:
+# CONFIG_BT_MCTL is not set
+# end of MCTL Options
+
+#
+# MICP Options
+#
+# default:
+# CONFIG_BT_MICP_MIC_DEV is not set
+# default:
+# CONFIG_BT_MICP_MIC_CTLR is not set
+# end of MICP Options
+
+#
+# MPL Options
+#
+# default:
+# CONFIG_BT_MPL is not set
+# end of MPL Options
+
+#
+# PACS Options
+#
+# default:
+# CONFIG_BT_PAC_SNK is not set
+# default:
+# CONFIG_BT_PAC_SRC is not set
+# end of PACS Options
+
+#
+# VOCS Options
+#
+# default:
+CONFIG_BT_VOCS_MAX_INSTANCE_COUNT=0
+# default:
+CONFIG_BT_VOCS_CLIENT_MAX_INSTANCE_COUNT=0
+# end of VOCS Options
+
+#
+# VCP Options
+#
+# default:
+# CONFIG_BT_VCP_VOL_REND is not set
+# default:
+# CONFIG_BT_VCP_VOL_CTLR is not set
+# end of VCP Options
+
+#
+# TMAP Options
+#
+# end of TMAP Options
+
+#
+# HAS Options
+#
+# default:
+# CONFIG_BT_HAS_CLIENT is not set
+# end of HAS Options
+
+#
+# PBP Options
+#
+# default:
+# CONFIG_BT_PBP is not set
+# end of PBP Options
+
+#
+# OTS Options
+#
+# default:
+# CONFIG_BT_OTS is not set
+# default:
+# CONFIG_BT_OTS_CLIENT is not set
+# end of OTS Options
+
+# default:
+# CONFIG_BT_AUDIO_NO_LOG is not set
+
+#
+# BLE Audio Lib Debug Log Level
+#
+# default:
+# CONFIG_BT_AUDIO_LOG_LEVEL_NONE is not set
+# default:
+# CONFIG_BT_AUDIO_LOG_LEVEL_ERROR is not set
+# default:
+CONFIG_BT_AUDIO_LOG_LEVEL_WARNING=y
+# default:
+# CONFIG_BT_AUDIO_LOG_LEVEL_INFO is not set
+# default:
+# CONFIG_BT_AUDIO_LOG_LEVEL_DEBUG is not set
+# default:
+# CONFIG_BT_AUDIO_LOG_LEVEL_VERBOSE is not set
+# default:
+CONFIG_BT_AUDIO_LOG_LEVEL=2
+# end of BLE Audio Lib Debug Log Level
+# end of BLE Audio Options
+
+#
+# BLE Profiles
+#
+# default:
+# CONFIG_BT_PRF_TASK_ENABLED is not set
+# end of BLE Profiles
 # end of Bluetooth
+
+# default:
+# CONFIG_BLE_MESH is not set
 
 #
 # Console Library
@@ -1583,7 +2003,11 @@ CONFIG_ESP_TLS_DYN_BUF_STRATEGY_SUPPORTED=y
 # default:
 CONFIG_ESP_COEX_ENABLED=y
 # default:
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+# default:
 # CONFIG_ESP_COEX_EXTERNAL_COEXIST_ENABLE is not set
+# default:
+# CONFIG_ESP_COEX_POWER_MANAGEMENT is not set
 # default:
 # CONFIG_ESP_COEX_GPIO_DEBUG is not set
 # end of Wireless Coexistence
@@ -1663,14 +2087,11 @@ CONFIG_DMA2D_ISR_IRAM_SAFE=y
 #
 # ESP-Driver:GPTimer Configurations
 #
-# default:
-CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
+# CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM is not set
 # default:
 # CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM is not set
 # default:
 # CONFIG_GPTIMER_ISR_CACHE_SAFE is not set
-# default:
-CONFIG_GPTIMER_OBJ_CACHE_SAFE=y
 # default:
 # CONFIG_GPTIMER_ENABLE_DEBUG_LOG is not set
 # end of ESP-Driver:GPTimer Configurations
@@ -1770,20 +2191,15 @@ CONFIG_PARLIO_OBJ_CACHE_SAFE=y
 #
 # ESP-Driver:RMT Configurations
 #
-# default:
-CONFIG_RMT_ENCODER_FUNC_IN_IRAM=y
-# default:
-CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM=y
-# default:
-CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM=y
+# CONFIG_RMT_ENCODER_FUNC_IN_IRAM is not set
+# CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM is not set
 # default:
 # CONFIG_RMT_RECV_FUNC_IN_IRAM is not set
 # default:
 # CONFIG_RMT_TX_ISR_CACHE_SAFE is not set
 # default:
 # CONFIG_RMT_RX_ISR_CACHE_SAFE is not set
-# default:
-CONFIG_RMT_OBJ_CACHE_SAFE=y
 # default:
 # CONFIG_RMT_ENABLE_DEBUG_LOG is not set
 # default:
@@ -1811,8 +2227,6 @@ CONFIG_RMT_OBJ_CACHE_SAFE=y
 #
 # default:
 # CONFIG_SPI_MASTER_IN_IRAM is not set
-# default:
-CONFIG_SPI_MASTER_ISR_IN_IRAM=y
 # default:
 # CONFIG_SPI_SLAVE_IN_IRAM is not set
 # default:
@@ -1857,8 +2271,6 @@ CONFIG_SPI_SLAVE_ISR_IN_IRAM=y
 #
 # ESP-Driver:UART Configurations
 #
-# default:
-# CONFIG_UART_ISR_IN_IRAM is not set
 # end of ESP-Driver:UART Configurations
 
 #
@@ -2209,8 +2621,6 @@ CONFIG_ESP_BROWNOUT_USE_INTR=y
 # end of Power Supplier
 
 # default:
-CONFIG_ESP_SPI_BUS_LOCK_ISR_FUNCS_IN_IRAM=y
-# default:
 # CONFIG_ESP_ENABLE_PVT is not set
 # default:
 CONFIG_ESP_INTR_IN_IRAM=y
@@ -2236,8 +2646,7 @@ CONFIG_LIBC_PICOLIBC=y
 CONFIG_LIBC_PICOLIBC_NEWLIB_COMPATIBILITY=y
 # default:
 CONFIG_LIBC_MISC_IN_IRAM=y
-# default:
-CONFIG_LIBC_LOCKS_PLACE_IN_IRAM=y
+# CONFIG_LIBC_LOCKS_PLACE_IN_IRAM is not set
 # default:
 CONFIG_LIBC_STDOUT_LINE_ENDING_CRLF=y
 # default:
@@ -2424,8 +2833,7 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 #
 # default:
 # CONFIG_RINGBUF_IN_IRAM is not set
-# default:
-# CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH is not set
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
 # end of ESP Ringbuf
 
 #
@@ -2559,14 +2967,11 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
 # CONFIG_ESP_DEBUG_STUBS_ENABLE is not set
 # default:
 # CONFIG_ESP_DEBUG_INCLUDE_OCD_STUB_BINS is not set
-# default:
-CONFIG_ESP_DEBUG_OCDAWARE=y
+# CONFIG_ESP_DEBUG_OCDAWARE is not set
 # default:
 CONFIG_ESP_SYSTEM_CHECK_INT_LEVEL_4=y
-# default:
-CONFIG_ESP_SYSTEM_HW_STACK_GUARD=y
-# default:
-CONFIG_ESP_SYSTEM_HW_PC_RECORD=y
+# CONFIG_ESP_SYSTEM_HW_STACK_GUARD is not set
+# CONFIG_ESP_SYSTEM_HW_PC_RECORD is not set
 # end of ESP System Settings
 
 #
@@ -3143,8 +3548,7 @@ CONFIG_FREERTOS_TLSP_DELETION_CALLBACKS=y
 CONFIG_FREERTOS_CHECK_MUTEX_GIVEN_BY_OWNER=y
 # default:
 CONFIG_FREERTOS_ISR_STACKSIZE=1536
-# default:
-CONFIG_FREERTOS_INTERRUPT_BACKTRACE=y
+# CONFIG_FREERTOS_INTERRUPT_BACKTRACE is not set
 # default:
 CONFIG_FREERTOS_TICK_SUPPORT_SYSTIMER=y
 # default:
@@ -3172,18 +3576,14 @@ CONFIG_FREERTOS_NO_AFFINITY=0x7FFFFFFF
 # default:
 CONFIG_FREERTOS_SUPPORT_STATIC_ALLOCATION=y
 # default:
-CONFIG_FREERTOS_DEBUG_OCDAWARE=y
-# default:
 CONFIG_FREERTOS_NUMBER_OF_CORES=2
 # end of FreeRTOS
 
 #
 # Hardware Abstraction Layer (HAL) and Low Level (LL)
 #
-# default:
-CONFIG_HAL_ASSERTION_EQUALS_SYSTEM=y
-# default:
-# CONFIG_HAL_ASSERTION_DISABLE is not set
+# CONFIG_HAL_ASSERTION_EQUALS_SYSTEM is not set
+CONFIG_HAL_ASSERTION_DISABLE=y
 # default:
 CONFIG_HAL_DEFAULT_ASSERTION_LEVEL=0
 # default:
@@ -3219,8 +3619,7 @@ CONFIG_HEAP_TRACING_OFF=y
 # CONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS is not set
 # default:
 CONFIG_HEAP_TLSF_USE_ROM_IMPL=y
-# default:
-# CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH is not set
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
 # end of Heap memory debugging
 
 #
@@ -4364,8 +4763,7 @@ CONFIG_USB_HOST_SUSPEND_ENTRY_MS=20
 
 # default:
 # CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK is not set
-# default:
-# CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM is not set
+CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
 # default:
 CONFIG_USB_OTG_SUPPORTED=y
 # end of USB-OTG
@@ -4407,6 +4805,26 @@ CONFIG_STACK_CHECK_NONE=y
 # CONFIG_STACK_CHECK_STRONG is not set
 # CONFIG_STACK_CHECK_ALL is not set
 # CONFIG_WARN_WRITE_STRINGS is not set
+CONFIG_BLUEDROID_ENABLED=y
+# CONFIG_NIMBLE_ENABLED is not set
+CONFIG_BTC_TASK_STACK_SIZE=3072
+CONFIG_BLUEDROID_PINNED_TO_CORE_0=y
+# CONFIG_BLUEDROID_PINNED_TO_CORE_1 is not set
+CONFIG_BLUEDROID_PINNED_TO_CORE=0
+CONFIG_BTU_TASK_STACK_SIZE=4352
+CONFIG_CLASSIC_BT_ENABLED=y
+# CONFIG_A2DP_ENABLE is not set
+# CONFIG_HFP_ENABLE is not set
+# CONFIG_BLUEDROID_MEM_DEBUG is not set
+CONFIG_SMP_ENABLE=y
+# CONFIG_BTDM_CONTROLLER_MODE_BLE_ONLY is not set
+CONFIG_BTDM_CONTROLLER_MODE_BR_EDR_ONLY=y
+# CONFIG_BTDM_CONTROLLER_MODE_BTDM is not set
+CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN=2
+CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=0
+CONFIG_SW_COEXIST_ENABLE=y
+CONFIG_ESP32_WIFI_SW_COEXIST_ENABLE=y
+CONFIG_ESP_WIFI_SW_COEXIST_ENABLE=y
 # CONFIG_EXTERNAL_COEX_ENABLE is not set
 # CONFIG_ESP_WIFI_EXTERNAL_COEXIST_ENABLE is not set
 # CONFIG_ANA_CMPR_ISR_IRAM_SAFE is not set
