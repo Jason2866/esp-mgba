@@ -205,7 +205,7 @@ static uint32_t base_reg(uint32_t* load) { // r7 may point to ROM: only loads
 static uint32_t random_arm(void) {
 	uint32_t cond = (one_in(3) ? below(15) : 14) << 28;
 	uint32_t rd = free_reg(), up = below(2) << 23, load = below(2);
-	switch (below(14)) {
+	switch (below(15)) {
 		case 0:
 		case 1:
 		case 2: // immediate
@@ -254,6 +254,8 @@ static uint32_t random_arm(void) {
 			if (!load && one_in(4)) list |= 1u << base;
 			return cond | 1 << 27 | below(4) << 23 | below(2) << 21 | load << 20 | base << 16 | list;
 		}
+		case 13: // MSR CPSR_f, #flags: the only one that can set N and Z at once
+			return cond | 0x0328F200 | (one_in(2) ? 12 + below(4) : below(16));
 		default: // MRS, SWP
 			return one_in(2) ? cond | 0x010F0000 | rd << 12
 			                 : cond | 0x01000090 | below(2) << 22 | 10 << 16 | rd << 12 | free_reg();
@@ -436,9 +438,9 @@ static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt, bool 
 
 	seed(test, 0x5BD1E995);
 	for (int i = 0; i < 15; i++) cpu->gprs[i] = (int32_t)(one_in(3) ? below(300) : any32());
-	uint32_t flags = any32() & 3;
+	uint32_t flags = any32() & 15;
 	start_cpu(address);
-	cpu->cpsr.flags = flags << 4; // C and V: the JIT has no place for N and Z at once
+	cpu->cpsr.flags = flags << 4;
 	cpu->nextEvent = s_run.due = 37;
 	s_run.random = s_random | 1;
 	s_run.interval = 0;
@@ -829,6 +831,7 @@ int main(int argc, char** argv) {
 	uint32_t* bios = memalign(64, GBA_SIZE_BIOS); // one that can be written
 	memcpy(bios, gba->memory.bios, GBA_SIZE_BIOS);
 	gba->memory.bios = bios;
+	if (gba->memory.activeRegion == GBA_REGION_BIOS) cpu->memory.activeRegion = bios; // it still runs there
 	cpu->irqh.processEvents = on_event;
 	cpu->irqh.bkpt32 = on_breakpoint;
 	cpu->irqh.swi16 = on_swi;

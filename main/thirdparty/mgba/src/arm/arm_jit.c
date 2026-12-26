@@ -171,6 +171,8 @@ static struct {
 	insn_t* call;
 	insn_t* handler;
 	insn_t* handlerBios;
+	insn_t* handlerExit;
+	insn_t* handlerBiosExit;
 	insn_t* dispatch;
 	insn_t* dispatchMem;
 	insn_t* go;
@@ -557,6 +559,9 @@ static uint32_t _branchMode(struct ARMCore* cpu, uint32_t target) {
 // The instruction at the PC is left to its handler
 static uint32_t _handler(struct ARMCore* cpu) {
 	uint32_t pc = (uint32_t)cpu->gprs[ARM_PC], op;
+#ifdef MGBA_JIT_SIM
+	int32_t before = cpu->cycles;
+#endif
 	if (cpu->executionMode == MODE_THUMB) {
 		LOAD_16(op, (pc - 2 * WORD_SIZE_THUMB) & cpu->memory.activeMask, cpu->memory.activeRegion);
 		_thumbTable[op >> 6](cpu, op);
@@ -564,6 +569,11 @@ static uint32_t _handler(struct ARMCore* cpu) {
 		LOAD_32(op, (pc - 2 * WORD_SIZE_ARM) & cpu->memory.activeMask, cpu->memory.activeRegion);
 		_armTable[((op >> 16) & 0xFF0u) | ((op >> 4) & 0x00Fu)](cpu, op);
 	}
+#ifdef MGBA_JIT_SIM
+	if (cpu->cycles > before) {
+		g_arm_jit_stats.stepped += (uint32_t)(cpu->cycles - before);
+	}
+#endif
 	return 0;
 }
 
@@ -1294,6 +1304,7 @@ static void emitStubs(void) {
 	MV(A0, X0);
 	insn_t* leave = e;
 	emitSpill();
+	insn_t* unwind = e; // the guest's state is in memory
 	for (unsigned i = 0; i < sizeof(saved); ++i) {
 		LW(saved[i], i == 0 ? 100 : 4 * (int)(i - 1), SP);
 	}
@@ -1394,6 +1405,19 @@ static void emitStubs(void) {
 	li(T0, (uint32_t)(uintptr_t)_handler);
 	J(s.call);
 
+	// The same as the end of the translated code (to be jumped to), for what may set N
+	// and Z at once: the flags must not come back into our registers, which can't hold that
+	s.handlerExit = e;
+	li(T0, (uint32_t)(uintptr_t)_handler);
+	insn_t* callExit = e;
+	SW(A2, CPU_GPR(ARM_PC), CPU);
+	MV(A2, T0);
+	emitSpill();
+	MV(A0, CPU);
+	JALR(RA, A2);
+	MV(A0, X0);
+	J(unwind);
+
 	insn_t* light = emitLightCall();
 	insn_t* general = s.prefetch ? emitStallGeneral() : NULL;
 	for (int cls = s.prefetch ? 1 : 0; cls >= 0; --cls) {
@@ -1431,6 +1455,9 @@ static void emitStubs(void) {
 	s.handlerBios = e;
 	li(T0, (uint32_t)(uintptr_t)_handlerBios);
 	J(s.call);
+	s.handlerBiosExit = e;
+	li(T0, (uint32_t)(uintptr_t)_handlerBios);
+	J(callExit);
 }
 
 // ---- translation ----
@@ -2311,8 +2338,8 @@ static void emitThumbTerm(uint32_t op, unsigned i) {
 		b.calls[b.nCalls - 1].own = -1;
 	} else {
 		// SWI, BKPT, undefined: C goes on
-		emitHandlerCall(i);
-		J(s.exitNull);
+		liPc(i);
+		J(s.handlerExit);
 	}
 }
 
@@ -2592,8 +2619,13 @@ static void emitArmTerm(uint32_t op, unsigned i) {
 	} else if ((op & 0x0FFFFFF0) == 0x012FFF10 && (op & 15) != ARM_PC) {
 		emitBx(G[op & 15]);
 	} else {
-		emitHandlerCall(i);
-		J(armSetsPsr(op) ? s.exitNull : s.dispatchMem);
+		if (armSetsPsr(op)) {
+			liPc(i);
+			J(s.handlerExit);
+		} else {
+			emitHandlerCall(i);
+			J(s.dispatchMem);
+		}
 	}
 	if (op >> 28 != 14) {
 		while (n) {
@@ -2641,8 +2673,12 @@ static bool emitLeave(uint32_t op, unsigned i, bool known) {
 		n = emitUnless(op >> 28, no);
 		psr |= armSetsPsr(op);
 	}
-	CALL(b.kind == KIND_BIOS ? s.handlerBios : s.handler);
-	J(psr ? s.exitNull : s.dispatchMem);
+	if (psr) {
+		J(b.kind == KIND_BIOS ? s.handlerBiosExit : s.handlerExit);
+	} else {
+		CALL(b.kind == KIND_BIOS ? s.handlerBios : s.handler);
+		J(s.dispatchMem);
+	}
 	bool open = n;
 	while (n) {
 		here(no[--n]);
