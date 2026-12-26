@@ -188,7 +188,8 @@ void sha1Update(struct SHA1Context* context, const void* data, size_t len) {
 	if ((j + len) > 63) {
 		memcpy(&context->buffer[j], data, (i = 64 - j));
 		sha1Transform(context->state, context->buffer);
-		for (; i + 63 < len; i += 64) {
+		// Same as i + 63 < len, but GCC sees that short data never gets here (-Wstringop-overread)
+		for (; len > 63 && i <= len - 64; i += 64) {
 			sha1Transform(context->state, &((uint8_t*) data)[i]);
 		}
 		j = 0;
