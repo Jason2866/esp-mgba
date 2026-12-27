@@ -175,6 +175,8 @@ typedef enum {
     EMU_CMD_TOGGLE_SCALE_LINEAR,
     EMU_CMD_CYCLE_SCALE,
     EMU_CMD_ROM_MENU,
+    EMU_CMD_SLOT_PREV,
+    EMU_CMD_SLOT_NEXT,
 } emu_cmd_t;
 
 typedef struct {
@@ -201,12 +203,15 @@ static const pad_button_t s_buttons[] = {
     { "MENU",   0,                        346,   24, 108, 38, RGB565(72, 72, 82) },
 };
 
+// Sorted by rows, and by columns within a row: the gamepad cursor relies on it.
 static const menu_button_t s_menu_buttons[] = {
     { "RESUME",  EMU_CMD_RESUME,             208,  68, 118, 36, RGB565(44, 72, 74) },
     { "ROMS",    EMU_CMD_ROM_MENU,           472,  68, 118, 36, RGB565(68, 68, 76) },
     { "SAVE",    EMU_CMD_SAVE_STATE,         208, 132, 118, 36, RGB565(28, 104, 120) },
     { "LOAD",    EMU_CMD_LOAD_STATE,         340, 132, 118, 36, RGB565(58, 76, 116) },
     { "DELETE",  EMU_CMD_DELETE_STATE,       472, 132, 118, 36, RGB565(112, 48, 48) },
+    { "SLOT-",   EMU_CMD_SLOT_PREV,          340, 202, 118, 36, RGB565(54, 64, 72) },
+    { "SLOT+",   EMU_CMD_SLOT_NEXT,          472, 202, 118, 36, RGB565(54, 64, 72) },
     { "AUDIO",   EMU_CMD_TOGGLE_AUDIO,       208, 284, 118, 36, RGB565(52, 92, 116) },
     { "VOL-",    EMU_CMD_VOLUME_DOWN,        340, 284, 118, 36, RGB565(70, 70, 84) },
     { "VOL+",    EMU_CMD_VOLUME_UP,          472, 284, 118, 36, RGB565(70, 70, 84) },
@@ -219,6 +224,7 @@ static const menu_button_t s_menu_buttons[] = {
     { "ASYNC",   EMU_CMD_TOGGLE_AUDIO_SYNC,  208, 422, 118, 36, RGB565(76, 86, 112) },
     { "VSYNC",   EMU_CMD_TOGGLE_VIDEO_SYNC,  472, 422, 118, 36, RGB565(76, 96, 94) },
 };
+#define MENU_BUTTON_COUNT (sizeof(s_menu_buttons) / sizeof(s_menu_buttons[0]))
 
 static _Atomic uint32_t s_keys;
 static _Atomic ui_mode_t s_ui_mode;
@@ -244,6 +250,9 @@ static _Atomic size_t s_rom_list_offset;
 // Gamepad cursor in the ROM list (absolute index); shown after the first pad input.
 static _Atomic size_t s_rom_cursor;
 static _Atomic bool s_rom_cursor_visible;
+// Gamepad cursor in the game menu (index in s_menu_buttons).
+static _Atomic size_t s_menu_cursor;
+static _Atomic bool s_menu_cursor_visible;
 static _Atomic uint8_t s_state_slot;
 static SemaphoreHandle_t s_ui_lock;
 static QueueHandle_t s_rom_queue;
@@ -799,6 +808,11 @@ static void draw_menu_button(const menu_button_t *btn)
     }
 
     draw_soft_button(btn->x, btn->y, btn->w, btn->h, fill, RGB565(210, 220, 220));
+    if (atomic_load(&s_menu_cursor_visible) && btn == &s_menu_buttons[atomic_load(&s_menu_cursor)]) {
+        // Inside the button, so drawing the button again removes it.
+        draw_border(btn->x, btn->y, btn->w, btn->h, RGB565(255, 222, 96));
+        draw_border(btn->x + 2, btn->y + 2, btn->w - 4, btn->h - 4, RGB565(255, 222, 96));
+    }
     int scale = strlen(label) > 5 || btn->w < 130 ? 2 : 3;
     int text_w = (int)strlen(label) * FONT_W * scale +
                  ((int)strlen(label) - 1) * scale;
@@ -1016,16 +1030,16 @@ static void draw_state_slot_panel(void)
     draw_text(208, 182, "STATE", RGB565(176, 196, 198), 2, 120);
     fill_rect(208, 202, 118, 36, RGB565(18, 28, 34));
     draw_border(208, 202, 118, 36, RGB565(176, 196, 198));
-    draw_soft_button(340, 202, 118, 36, RGB565(54, 64, 72), RGB565(190, 210, 210));
-    draw_soft_button(472, 202, 118, 36, RGB565(54, 64, 72), RGB565(190, 210, 210));
     draw_text(218, 212, text, RGB565(238, 230, 168), 2, 100);
-    draw_text(366, 212, "SLOT-", RGB565(245, 248, 240), 2, 66);
-    draw_text(498, 212, "SLOT+", RGB565(245, 248, 240), 2, 66);
 }
 
 static void draw_game_menu(void)
 {
     ui_lock();
+    if (atomic_load(&s_ui_mode) != UI_MODE_GAME_MENU) {
+        ui_unlock();
+        return;
+    }
     fill_rect(GAME_MENU_X, GAME_MENU_Y, GAME_MENU_W, GAME_MENU_H, RGB565(14, 20, 26));
     draw_border(GAME_MENU_X, GAME_MENU_Y, GAME_MENU_W, GAME_MENU_H, RGB565(190, 206, 210));
     const char *title = "GAME MENU";
@@ -1034,13 +1048,30 @@ static void draw_game_menu(void)
     draw_text(GAME_MENU_X + (GAME_MENU_W - title_w) / 2, GAME_MENU_Y + 10,
               title, RGB565(238, 244, 232), FONT_SCALE, 252);
 
-    for (size_t i = 0; i < sizeof(s_menu_buttons) / sizeof(s_menu_buttons[0]); ++i) {
+    for (size_t i = 0; i < MENU_BUTTON_COUNT; ++i) {
         draw_menu_button(&s_menu_buttons[i]);
     }
 
     draw_state_slot_panel();
     draw_text(208, 258, "OPTIONS", RGB565(176, 196, 198), 2, 140);
     flush_lcd_rect(GAME_MENU_X, GAME_MENU_Y, GAME_MENU_W, GAME_MENU_H);
+    ui_unlock();
+}
+
+// Shows the gamepad cursor on a button; draws only the two buttons that change.
+static void set_game_menu_cursor(size_t cursor)
+{
+    ui_lock();
+    size_t old = atomic_load(&s_menu_cursor);
+    atomic_store(&s_menu_cursor, cursor);
+    atomic_store(&s_menu_cursor_visible, true);
+    if (atomic_load(&s_ui_mode) == UI_MODE_GAME_MENU) {
+        const menu_button_t *buttons[] = { &s_menu_buttons[old], &s_menu_buttons[cursor] };
+        for (size_t i = old == cursor ? 1 : 0; i < 2; ++i) {
+            draw_menu_button(buttons[i]);
+            flush_lcd_rect(buttons[i]->x, buttons[i]->y, buttons[i]->w, buttons[i]->h);
+        }
+    }
     ui_unlock();
 }
 
@@ -3164,7 +3195,7 @@ static uint32_t gamepad_buttons(void)
     return usb_gamepad_get_buttons() | bt_gamepad_get_buttons();
 }
 
-static uint32_t map_usb_pad_to_gba_keys(uint32_t pad, bool *menu_pressed)
+static uint32_t map_usb_pad_to_gba_keys(uint32_t pad)
 {
     uint32_t keys = 0;
     if (pad & USB_PAD_UP)     keys |= KEY_MASK(GBA_KEY_UP);
@@ -3179,31 +3210,36 @@ static uint32_t map_usb_pad_to_gba_keys(uint32_t pad, bool *menu_pressed)
     if (pad & (USB_PAD_R1 | USB_PAD_R2)) keys |= KEY_MASK(GBA_KEY_R);
     if (pad & USB_PAD_SELECT) keys |= KEY_MASK(GBA_KEY_SELECT);
     if (pad & USB_PAD_START)  keys |= KEY_MASK(GBA_KEY_START);
-    if (menu_pressed && (pad & USB_PAD_HOME)) {
-        *menu_pressed = true;
-    }
     return keys;
 }
 
 #define PAD_REPEAT_DELAY_US 400000
 #define PAD_REPEAT_RATE_US  80000
+#define PAD_CONFIRM_BUTTONS (USB_PAD_SOUTH | USB_PAD_EAST | USB_PAD_START)
 
-// ROM list navigation with a USB gamepad. Returns the ROM to start, or SIZE_MAX.
+// Direction buttons that count now: pressed, or repeated while held.
+static uint32_t pad_nav_step(uint32_t held, uint32_t pressed, int64_t *repeat_at_us, int64_t now_us)
+{
+    if (pressed) {
+        *repeat_at_us = now_us + PAD_REPEAT_DELAY_US;
+        return pressed;
+    }
+    if (held && now_us >= *repeat_at_us) {
+        *repeat_at_us = now_us + PAD_REPEAT_RATE_US;
+        return held;
+    }
+    return 0;
+}
+
+// ROM list navigation with a gamepad. Returns the ROM to start, or SIZE_MAX.
 static size_t rom_menu_handle_pad(uint32_t pad, uint32_t *last_pad, int64_t *repeat_at_us, int64_t now_us)
 {
     const uint32_t nav = USB_PAD_UP | USB_PAD_DOWN | USB_PAD_LEFT | USB_PAD_RIGHT | USB_PAD_L1 | USB_PAD_R1;
-    const uint32_t confirm = USB_PAD_SOUTH | USB_PAD_EAST | USB_PAD_START;
+    const uint32_t confirm = PAD_CONFIRM_BUTTONS;
     uint32_t pressed = pad & ~*last_pad;
     *last_pad = pad;
 
-    uint32_t step = 0;
-    if (pressed & nav) {
-        step = pressed & nav;
-        *repeat_at_us = now_us + PAD_REPEAT_DELAY_US;
-    } else if ((pad & nav) && now_us >= *repeat_at_us) {
-        step = pad & nav;
-        *repeat_at_us = now_us + PAD_REPEAT_RATE_US;
-    }
+    uint32_t step = pad_nav_step(pad & nav, pressed & nav, repeat_at_us, now_us);
     if (!step && !(pressed & confirm)) {
         return SIZE_MAX;
     }
@@ -3262,6 +3298,84 @@ static size_t rom_menu_handle_pad(uint32_t pad, uint32_t *last_pad, int64_t *rep
     return SIZE_MAX;
 }
 
+static size_t game_menu_row_start(size_t index)
+{
+    while (index > 0 && s_menu_buttons[index - 1].y == s_menu_buttons[index].y) {
+        --index;
+    }
+    return index;
+}
+
+static size_t game_menu_row_end(size_t index)
+{
+    while (index + 1 < MENU_BUTTON_COUNT && s_menu_buttons[index + 1].y == s_menu_buttons[index].y) {
+        ++index;
+    }
+    return index;
+}
+
+// The button that a direction leads to. Rows and columns wrap around; a row
+// without a button in this column gives its nearest one.
+static size_t game_menu_move(size_t cursor, uint32_t step)
+{
+    size_t first = game_menu_row_start(cursor);
+    size_t last = game_menu_row_end(cursor);
+    if (step & USB_PAD_LEFT) {
+        return cursor > first ? cursor - 1 : last;
+    }
+    if (step & USB_PAD_RIGHT) {
+        return cursor < last ? cursor + 1 : first;
+    }
+    if (step & USB_PAD_UP) {
+        last = first > 0 ? first - 1 : MENU_BUTTON_COUNT - 1;
+        first = game_menu_row_start(last);
+    } else {
+        first = last + 1 < MENU_BUTTON_COUNT ? last + 1 : 0;
+        last = game_menu_row_end(first);
+    }
+    size_t best = first;
+    for (size_t i = first + 1; i <= last; ++i) {
+        if (abs(s_menu_buttons[i].x - s_menu_buttons[cursor].x) <
+                abs(s_menu_buttons[best].x - s_menu_buttons[cursor].x)) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+// Game menu navigation with a gamepad. Returns the command to run, or EMU_CMD_NONE.
+static emu_cmd_t game_menu_handle_pad(uint32_t pad, uint32_t *last_pad, int64_t *repeat_at_us, int64_t now_us)
+{
+    const uint32_t nav = USB_PAD_UP | USB_PAD_DOWN | USB_PAD_LEFT | USB_PAD_RIGHT;
+    uint32_t pressed = pad & ~*last_pad;
+    *last_pad = pad;
+
+    if (pressed & USB_PAD_HOME) {
+        return EMU_CMD_RESUME;
+    }
+    uint32_t step = pad_nav_step(pad & nav, pressed & nav, repeat_at_us, now_us);
+    if (!step && !(pressed & PAD_CONFIRM_BUTTONS)) {
+        return EMU_CMD_NONE;
+    }
+    size_t cursor = atomic_load(&s_menu_cursor);
+    if (!atomic_load(&s_menu_cursor_visible)) {
+        // Opened by touch: the first input only shows the cursor.
+        set_game_menu_cursor(cursor);
+        return EMU_CMD_NONE;
+    }
+    if (pressed & PAD_CONFIRM_BUTTONS) {
+        return s_menu_buttons[cursor].cmd;
+    }
+    set_game_menu_cursor(game_menu_move(cursor, step));
+    return EMU_CMD_NONE;
+}
+
+static bool menu_cmd_leaves_menu(emu_cmd_t cmd)
+{
+    return cmd == EMU_CMD_RESUME || cmd == EMU_CMD_SAVE_STATE || cmd == EMU_CMD_LOAD_STATE ||
+           cmd == EMU_CMD_ROM_MENU;
+}
+
 static void touch_task(void *arg)
 {
     (void)arg;
@@ -3275,12 +3389,13 @@ static void touch_task(void *arg)
     int64_t ui_guard_until_us = 0;
     uint32_t last_pad = 0;
     int64_t pad_repeat_at_us = 0;
+    bool menu_closing = false;  // the emulator task is about to leave the game menu
     bt_gamepad_state_t last_bt_state = bt_gamepad_state();
     while (true) {
         if (s_touch_irq_mode) {
-            // The USB gamepad raises no touch interrupt: outside the game keep polling it.
+            // A gamepad raises no touch interrupt: outside the game keep polling it.
             TickType_t wait_ticks = last_keys ? pdMS_TO_TICKS(TOUCH_RELEASE_POLL_MS)
-                                    : atomic_load(&s_ui_mode) == UI_MODE_ROM_SELECT ? pdMS_TO_TICKS(TOUCH_POLL_MS)
+                                    : atomic_load(&s_ui_mode) != UI_MODE_GAME ? pdMS_TO_TICKS(TOUCH_POLL_MS)
                                     : portMAX_DELAY;
             ulTaskNotifyTake(pdTRUE, wait_ticks);
         }
@@ -3303,12 +3418,13 @@ static void touch_task(void *arg)
             last_menu_cmd = EMU_CMD_NONE;
             // Buttons still held from the previous screen do not count as presses.
             last_pad = gamepad_buttons();
+            pad_repeat_at_us = now_us + PAD_REPEAT_DELAY_US;
+            menu_closing = false;
         }
         last_ui_mode = ui_mode;
         last_rom_menu_ready = rom_menu_ready;
         bool in_ui_guard = (ui_guard_until_us != 0) && (now_us < ui_guard_until_us);
         bool touch_active = false;
-        bool state_slot_changed = false;
 
         const bool touch_controls_active = (ui_mode != UI_MODE_GAME) || (atomic_load(&s_game_scale) < MAX_GBA_SCALE);
         if (touch_controls_active && s_touch_handle && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
@@ -3332,26 +3448,12 @@ static void touch_task(void *arg)
                 } else if (ui_mode == UI_MODE_GAME_MENU) {
                     if (!ui_touch_latched) {
                         for (uint8_t point = 0; point < point_num && menu_cmd == EMU_CMD_NONE; ++point) {
-                            for (size_t i = 0; i < sizeof(s_menu_buttons) / sizeof(s_menu_buttons[0]); ++i) {
+                            for (size_t i = 0; i < MENU_BUTTON_COUNT; ++i) {
                                 const menu_button_t *btn = &s_menu_buttons[i];
                                 if (point_in_rect(points[point].x, points[point].y, btn->x, btn->y, btn->w, btn->h)) {
                                     menu_cmd = btn->cmd;
                                     break;
                                 }
-                            }
-                            if (menu_cmd == EMU_CMD_NONE &&
-                                    point_in_rect(points[point].x, points[point].y, 340, 202, 118, 36)) {
-                                uint8_t slot = atomic_load(&s_state_slot);
-                                atomic_store(&s_state_slot, slot == 0 ? STATE_SLOT_COUNT - 1 : slot - 1);
-                                state_slot_changed = true;
-                                break;
-                            }
-                            if (menu_cmd == EMU_CMD_NONE &&
-                                    point_in_rect(points[point].x, points[point].y, 472, 202, 118, 36)) {
-                                uint8_t slot = atomic_load(&s_state_slot);
-                                atomic_store(&s_state_slot, (uint8_t)((slot + 1) % STATE_SLOT_COUNT));
-                                state_slot_changed = true;
-                                break;
                             }
                         }
                     }
@@ -3441,9 +3543,11 @@ static void touch_task(void *arg)
         }
 
         if (ui_mode == UI_MODE_GAME) {
-            bool usb_menu_pressed = false;
-            map_usb_pad_to_gba_keys(gamepad_buttons(), &usb_menu_pressed);
-            if (usb_menu_pressed) {
+            // Only a new press: the one that closed the menu may still be held.
+            uint32_t pad = gamepad_buttons();
+            bool pad_menu_pressed = (pad & ~last_pad & USB_PAD_HOME) != 0;
+            last_pad = pad;
+            if (pad_menu_pressed) {
                 menu_pressed = true;
             }
             if (atomic_load(&s_game_scale) < MAX_GBA_SCALE) {
@@ -3457,6 +3561,8 @@ static void touch_task(void *arg)
                 last_keys = 0;
             }
             if (menu_pressed && last_menu_cmd == EMU_CMD_NONE) {
+                atomic_store(&s_menu_cursor, 0);
+                atomic_store(&s_menu_cursor_visible, pad_menu_pressed);
                 atomic_store(&s_ui_mode, UI_MODE_GAME_MENU);
                 audio_codec_set_paused(true);
                 atomic_store(&s_keys, 0);
@@ -3467,13 +3573,16 @@ static void touch_task(void *arg)
             }
         } else if (ui_mode == UI_MODE_GAME_MENU) {
             atomic_store(&s_keys, 0);
-            if (state_slot_changed) {
-                draw_game_menu();
-                ui_touch_latched = true;
+            uint32_t pad = gamepad_buttons();
+            if (in_ui_guard || menu_closing || menu_cmd != EMU_CMD_NONE) {
+                last_pad = pad;
+            } else {
+                menu_cmd = game_menu_handle_pad(pad, &last_pad, &pad_repeat_at_us, now_us);
             }
             if (menu_cmd != last_menu_cmd) {
                 if (menu_cmd != EMU_CMD_NONE) {
                     xQueueOverwrite(s_emu_cmd_queue, &menu_cmd);
+                    menu_closing = menu_cmd_leaves_menu(menu_cmd);
                     ui_touch_latched = true;
                 }
                 last_menu_cmd = menu_cmd;
@@ -3780,6 +3889,8 @@ static void emu_task(void *arg)
         mColor *last_video_buffer = NULL;
         uint32_t last_emu_keys = UINT32_MAX;
         bool audio_menu_paused = false;
+        bool left_menu = false;
+        uint32_t pad_ignored = 0;  // held since the menu, where they chose a button
 
         while (!return_to_rom_menu) {
             emu_cmd_t cmd = EMU_CMD_NONE;
@@ -3833,6 +3944,15 @@ static void emu_task(void *arg)
                     char path[STATE_PATH_MAX];
                     make_state_slot_path(atomic_load(&s_state_slot), path, sizeof(path));
                     delete_state_file(path);
+                    draw_game_menu();
+                    break;
+                }
+                case EMU_CMD_SLOT_PREV:
+                case EMU_CMD_SLOT_NEXT:
+                {
+                    uint8_t slot = atomic_load(&s_state_slot);
+                    slot += cmd == EMU_CMD_SLOT_NEXT ? 1 : STATE_SLOT_COUNT - 1;
+                    atomic_store(&s_state_slot, (uint8_t)(slot % STATE_SLOT_COUNT));
                     draw_game_menu();
                     break;
                 }
@@ -3947,6 +4067,7 @@ static void emu_task(void *arg)
                     apply_audio_volume(core);
                     audio_menu_paused = true;
                 }
+                left_menu = true;
                 vTaskDelay(pdMS_TO_TICKS(15));
                 next_frame = esp_timer_get_time();
                 fps_time = next_frame;
@@ -3958,7 +4079,13 @@ static void emu_task(void *arg)
                 core->setVideoBuffer(core, s_active_framebuffer, GBA_WIDTH);
                 last_video_buffer = s_active_framebuffer;
             }
-            uint32_t keys = atomic_load(&s_keys) | map_usb_pad_to_gba_keys(gamepad_buttons(), NULL);
+            uint32_t pad = gamepad_buttons();
+            if (left_menu) {
+                left_menu = false;
+                pad_ignored = PAD_CONFIRM_BUTTONS;
+            }
+            pad_ignored &= pad;
+            uint32_t keys = atomic_load(&s_keys) | map_usb_pad_to_gba_keys(pad & ~pad_ignored);
             if (bench_frames < bench_target) {
                 bench_keys |= keys != 0;
                 keys = 0; // the benchmark frames run without input, so every run is the same

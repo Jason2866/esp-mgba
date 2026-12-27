@@ -169,11 +169,13 @@ A paired controller reconnects with a press of **PS**, also after a restart. Tap
 | `R1` / `R2` | GBA `R` |
 | `Create` (Share / Select) | GBA `SELECT` |
 | `Options` (Start) | GBA `START` |
-| `PS` button (Home) | Pause and open `MENU` |
+| `PS` button (Home) | Pause and open `MENU`, close it again |
 
 ## Game Menu
 
-Tap `MENU` on the game screen to pause emulation and open the menu.
+Tap `MENU` on the game screen, or press `PS` (Home) on the gamepad, to pause emulation and open the menu.
+
+With a gamepad, USB or Bluetooth, the D-pad or the left stick moves the yellow cursor, and `Cross`, `Circle` or `Options` (South, East, Start) selects. `PS` closes the menu. If the menu was opened by touch, the first press only shows the cursor.
 
 | Menu button | Function |
 | --- | --- |

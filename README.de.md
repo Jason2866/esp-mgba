@@ -169,11 +169,13 @@ Ein gekoppelter Controller verbindet sich mit einem Druck auf **PS** wieder, auc
 | `R1` / `R2` | GBA `R` |
 | `Create` (Share / Select) | GBA `SELECT` |
 | `Options` (Start) | GBA `START` |
-| `PS`-Taste (Home) | Spiel pausieren und `MENU` öffnen |
+| `PS`-Taste (Home) | Spiel pausieren und `MENU` öffnen, Menü wieder schließen |
 
 ## Spielmenü
 
-Auf `MENU` im Spielbereich tippen, um die Emulation zu pausieren und das Menü zu öffnen.
+Auf `MENU` im Spielbereich tippen oder am Gamepad `PS` (Home) drücken, um die Emulation zu pausieren und das Menü zu öffnen.
+
+Mit einem Gamepad, per USB oder Bluetooth, bewegt das Steuerkreuz oder der linke Stick den gelben Cursor, und `Kreuz`, `Kreis` oder `Options` (Süd, Ost, Start) wählt aus. `PS` schließt das Menü. Wurde das Menü per Touch geöffnet, blendet der erste Tastendruck nur den Cursor ein.
 
 | Menü-Schaltfläche | Funktion |
 | --- | --- |
